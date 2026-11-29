@@ -152,11 +152,14 @@ def voice_chain(tl, gain_db):
             it.SetProperty(k, v)
 
 
-def render(p, target_dir, name, timeout_s=300):
+def render(p, target_dir, name, timeout_s=300, kbps=20000):
+    """H.264 at a set bitrate. 'Best' let Resolve pick about 14 Mb/s; Instagram does best on
+    1080p uploads of roughly 15-25 Mb/s, and this render's video is the delivered video
+    (reel.finish keeps it and swaps in the finished audio only)."""
     p.DeleteAllRenderJobs()
     p.SetCurrentRenderFormatAndCodec('mp4', 'H264')
     p.SetRenderSettings({'SelectAllFrames': True, 'TargetDir': target_dir, 'CustomName': name,
-                         'FormatWidth': 1080, 'FormatHeight': 1920, 'VideoQuality': 'Best',
+                         'FormatWidth': 1080, 'FormatHeight': 1920, 'VideoQuality': int(kbps),
                          'AudioCodec': 'aac', 'AudioSampleRate': 48000})
     job = p.AddRenderJob()
     p.StartRendering([job])
