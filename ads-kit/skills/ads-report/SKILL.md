@@ -9,7 +9,7 @@ description: >
   summary", "how did ads do this month", "send the client the ads numbers",
   or the ads-engineer gets a "report" job.
 metadata:
-  version: 0.2.0
+  version: 0.3.0
 ---
 
 # Ads report

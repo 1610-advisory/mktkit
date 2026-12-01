@@ -9,7 +9,7 @@ description: >
   but no conversions", "too many conversions", "test the form capture",
   "prove attribution", before ads go live, or after a site or form change.
 metadata:
-  version: 0.2.0
+  version: 0.3.0
 ---
 
 # Ads tracking check
@@ -32,6 +32,18 @@ Read first: `<kit>/references/conversion-tracking-rules.md` (evidence labels, ve
 | 8 | Platform receives | A person checks Meta Test Events / Google conversion diagnostics | Reported arrival |
 | 9 | mktdata joins it (mktdata live only) | `sources_status` (pulls current, no token ending); `spend_by_content {paid_organic: paid}` for the test ad's days; `to_match_list {need: content_id}`; `web_daily {utm_campaign: <the test campaign>}` for the landing page | Last good pull within a day; the ad's spend is not `unmatched`; its note id is not on the to-match list; the page shows under the campaign |
 
+## Special ad category state (report it every run)
+
+Read `<kit>/references/special-ad-categories.md`. Report three facts, each labelled:
+
+| Fact | Where | Label |
+|---|---|---|
+| Config | `special_ad_category` and `special_ad_countries` in `tracking/ads/config.yaml` | Observed |
+| mktdata | `get_config` `special_ad_category` and `special_ad_countries` (mktdata live only). Different from config: `needs_a_person`, "set it on the mktdata Settings screen (owner)". Not `none` there = mktdata checks every new ad and restart against the rules | Observed |
+| Meta campaigns | Each live Meta campaign's `special_ad_categories` and `special_ad_category_country` (MCP read, or a person's screenshot) | Observed or Reported |
+
+Status line: `none` / `set, declared on every live Meta campaign` / `set, NOT declared on <campaigns>` / `unknown` + the check that closes it. The category is a person's choice: report it, never change it. Ads that look like housing, jobs or credit with `none`: say so and ask the person to decide.
+
 ## Rules
 
 - **Label every row** Observed / Reported / Inferred. A fake test click id proves transport only, never attribution: say so.
@@ -46,6 +58,7 @@ Read first: `<kit>/references/conversion-tracking-rules.md` (evidence labels, ve
 `<biz>/tracking/ads/tracking-checks/<YYYY-MM-DD>.md`:
 
 - One table: the 8 links (9 with mktdata), status (pass / fail / unknown / n/a), label, evidence (what you saw, where).
+- The special ad category state (table and status line above).
 - Status line: built / installed / firing confirmed / arrival confirmed / arrival pending + the one check that closes it.
 - Fixes: each with where, what, who.
 

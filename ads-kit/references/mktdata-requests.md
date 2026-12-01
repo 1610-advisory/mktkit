@@ -1,6 +1,6 @@
 # mktdata requests: what the ads-engineer may call
 
-ads-kit's own text (MIT). Read this before any job that reads or writes mktdata. Written against the mktdata tool 0.5. The tool's own `tool.json` (its request list and input schemas) wins over this page if they differ.
+ads-kit's own text (MIT). Read this before any job that reads or writes mktdata. Written against the mktdata tool 0.7. The tool's own `tool.json` (its request list and input schemas) wins over this page if they differ.
 
 mktdata is the marketing data tool behind the 1610 OS: ad spend, content, outcomes, the change queue and the spend caps for one business. ads-kit works with it or without it. Without it, the file fallback at the end of this page applies.
 
@@ -20,7 +20,7 @@ Campaign names, ad names, `utm_campaign` / `utm_content` values, page paths, not
 
 | Request | Input (`*` = required) | Answers |
 |---|---|---|
-| `get_config` | none | The owner's settings: currency, `monthly_cap_minor`, `daily_cap_minor`, the standing limit (`limit_enabled`, `limit_budget_step_pct`, `limit_restart_days`, `limit_new_ad`, `landing_hosts`), the loss rule, `qualified_line`, the consent flag, send-back on/off, `outcome_source`; `fallback.active` (the loss rule tripped: everything queues); `viewer` (your person's id and role) |
+| `get_config` | none | The owner's settings: currency, `monthly_cap_minor`, `daily_cap_minor`, the standing limit (`limit_enabled`, `limit_budget_step_pct`, `limit_restart_days`, `limit_new_ad`, `landing_hosts`), the loss rule, `qualified_line`, the consent flag, send-back on/off, `outcome_source`, `special_ad_category` (none, housing, employment, credit) and `special_ad_countries` (ISO codes); `fallback.active` (the loss rule tripped: everything queues); `viewer` (your person's id and role) |
 | `sources_status` | none | Each connected source: on/off, last good pull, last error code, days until its token ends, budget level |
 | `list_campaigns` | `source`, `level` (campaign, ad_group, ad), `parent_campaign_id`, `vendor_status`, `q`, `cursor`, `limit` | Campaigns, ad groups and ads under their mktdata ids, with vendor status and the last daily budget read |
 | `spend_by_campaign` | `from`*, `to`*, `level` (default campaign), `source`, `cursor`, `limit` | Spend, impressions, clicks per mktdata id, most spend first, plus `totals` |
@@ -33,7 +33,7 @@ Campaign names, ad names, `utm_campaign` / `utm_content` values, page paths, not
 | `to_match_list` | `tbl` (placement, outcome, entity), `need` (content_id, campaign_id, party_id, opportunity_id), `cursor`, `limit` | Rows mktdata could not match. Never guessed |
 | `list_proposals` | `status`, `campaign_id`, `cursor`, `limit` | Proposed money changes and their status, newest first (open ones by default) |
 | `get_proposal` | `id`* | One proposal with its decision, result and read-back |
-| `list_actions` | `from`, `proposal_id`, `cursor`, `limit` | The action log: executed changes, refusals (`cap_refused`, `limit_refused`), undos, loss-rule switches |
+| `list_actions` | `from`, `proposal_id`, `cursor`, `limit` | The action log: executed changes, refusals (`cap_refused`, `limit_refused`, and `failed` with a special-ad-category code, below), undos, loss-rule switches |
 
 ## Writes (the only ones you may call)
 
@@ -54,7 +54,7 @@ These are a person's job on the mktdata screen. The connector refuses them, and 
 | `decide_change` | Owner or admin, Changes screen. Approves or rejects a proposal; the approver is never the proposer |
 | `undo_change` | Owner or admin, Changes screen |
 | `settle_change` | Owner, Changes screen (a change still unknown after read-back: "needs a person") |
-| `set_config` | Owner, Settings screen: caps, standing limit, loss rule, qualified line, consent flag, send-back, `outcome_source` |
+| `set_config` | Owner, Settings screen: caps, standing limit, loss rule, qualified line, consent flag, send-back, `outcome_source`, `special_ad_category` and `special_ad_countries` |
 | `reset_fallback` | Owner or admin: ends "queue everything" after the loss rule tripped |
 | `set_content_status` | Owner or admin: approves a piece for the library, or retires it |
 | `add_source`, `update_source`, `request_pull` | Owner or admin, Sources screen: connect an account, change it, pull now. A token is never typed into chat |
@@ -71,6 +71,28 @@ The same sale can reach mktdata from the CRM's daily counts, from a Notion datab
 | `notion` | Rows the tool pulls itself from the Notion source | None |
 
 The default is `csv`, so a business that keeps its outcomes in the CRM shows no CRM counts until the owner switches `outcome_source` to `crm` on the Settings screen. You never switch it (`set_config` is screen only); tell the person. Writing to a source that is not the counted one does not show in any number. Do not do it to "fill a gap": say the gap, and if the source looks wrong, list it for the owner.
+
+## Special ad category: what mktdata checks
+
+The owner sets `special_ad_category` (`none` by default, `housing`, `employment` or `credit`) and `special_ad_countries` (ISO two-letter codes, default `["US"]`) on the Settings screen (`set_config`; never you). Read them with `get_config`. When the category is not `none`, mktdata reads the ad set (Meta) or the ad group and campaign targeting (Google) before it runs each `create_ad` and `restart_ad`, and refuses the change if the targeting breaks the category's rules. `pause_ad` and `set_budget` are not checked. Rules and fixes: `special-ad-categories.md`.
+
+A refused proposal shows `status: failed` in `get_proposal` / `list_proposals`, with `error_code`, and one `failed` row in `list_actions` with that `result_code`. Codes: `<category>_rule_<rule>`, category first (`housing_rule_age`), where the rule is:
+
+| Rule | Meaning |
+|---|---|
+| `category_missing` | Meta campaign does not declare the category (not checked on Google: it has no such setting) |
+| `country` | Meta campaign's category countries do not cover every country in Settings |
+| `age` | Age narrower than 18 to 65+ (Google: an age band excluded or left out) |
+| `gender` | Not all genders |
+| `parental_status` | Google parental-status targeting |
+| `zip` | ZIP or postal codes, or another banned small-area location type |
+| `radius` | Radius too small (Meta under 15 mi / 25 km, 15 km in Europe; Google under 1 km) |
+| `location_exclusion` | Meta excluded locations |
+| `detailed_targeting` | Meta behaviors, demographics or detailed-targeting exclusions |
+| `lookalike` | Meta lookalike audience or lookalike expansion |
+| `audience` | Meta customer list marked not eligible |
+
+And `special_check_unavailable`: mktdata could not read the targeting, or could not judge it, so it did not run the change (it never runs a change it could not check). A refused proposal is final: do not propose the same change again until a person has fixed the targeting in the ad platform; then propose it fresh. Warnings that do not block (Meta interests, customer lists with unknown eligibility, an ad set not tuned for the category, Google customer lists and interests) are in the proposal's `result.special.warnings`: list them for a person.
 
 ## Without mktdata (the file fallback)
 

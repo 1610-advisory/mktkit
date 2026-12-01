@@ -30,6 +30,7 @@ Agent: `ads-engineer` (one business per run). Script: `scripts/capture.js`.
 - **No verdict too early.** An ad gets no verdict before it spends about 2× your target cost per qualified lead, and never on data under 3 days old.
 - **One string joins everything.** Each ad name starts with its content-note id (`AP-20261201-03`), and `utm_content` is that note id. mktdata maps it to its content UUID; the form's `content_id` field carries only that UUID (`references/naming.md`).
 - **Caps are law.** A monthly hard cap and a daily cap, never exceeded. With mktdata, the owner sets them in its Settings and the tool refuses any raise over a cap when it runs a change.
+- **Housing, job and credit ads follow the platform rules.** A person picks the business's special ad category (`none`, `housing`, `employment` or `credit`) and the countries the ads reach. With one set, the kit plans only allowed audiences (no age, gender or ZIP targeting; a radius of at least 15 miles / 25 km on Meta and 1 km on Google; no lookalikes; the Meta campaign declares the category), flags a live campaign that breaks them, and mktdata refuses a new ad or a restart that breaks them. Rules, official links (checked 2026-11-30) and what is still unconfirmed: `references/special-ad-categories.md`.
 - **Standing limit.** Inside it (pause, restart its own pause within 7 days, budget ±20 % a day under the cap, a new ad from an approved creative into an existing ad set) the tool acts and reports after. Everything else waits for a person. If limit actions lose money over the window, everything waits.
 
 Detail: `references/change-queue.md`.
@@ -105,7 +106,7 @@ Start: copy `templates/config.yaml` to `tracking/ads/config.yaml`, then ask the 
 
 ## What stays with a person, by design
 
-- Caps, the standing limit, the qualified line, consent for hashed data: you set them.
+- Caps, the standing limit, the qualified line, consent for hashed data, the special ad category: you set them.
 - Approving money changes outside the limit, and approving creatives for ads.
 - Granting ad-account access and connecting sources. Never paste a key or token into chat.
 - Billing, user access, new ad accounts: never the agent's job.
