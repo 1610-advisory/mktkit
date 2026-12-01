@@ -92,7 +92,7 @@ A refused proposal shows `status: failed` in `get_proposal` / `list_proposals`, 
 | `lookalike` | Meta lookalike audience or lookalike expansion |
 | `audience` | Meta customer list marked not eligible |
 
-And `special_check_unavailable`: mktdata could not read the targeting, or could not judge it, so it did not run the change (it never runs a change it could not check). A refused proposal is final: do not propose the same change again until a person has fixed the targeting in the ad platform; then propose it fresh. Warnings that do not block (Meta interests, customer lists with unknown eligibility, an ad set not tuned for the category, Google customer lists and interests) are in the proposal's `result.special.warnings`: list them for a person.
+And `special_check_unavailable`: mktdata could not read the targeting for good (no token, no access), or could not judge it, so it did not run the change (it never runs a change it could not check). A passing read error (network, vendor outage) leaves the proposal approved and the next run tries again. A refused proposal is final: do not propose the same change again until a person has fixed the targeting in the ad platform; then propose it fresh. Warnings that do not block (Meta interests, customer lists with unknown eligibility, an ad set not tuned for the category, Google customer lists and interests) are in the proposal's `result.special.warnings`: list them for a person.
 
 ## Without mktdata (the file fallback)
 
