@@ -1,6 +1,6 @@
 # ads-kit config for ONE business. Copy to <business repo>/tracking/ads/config.yaml and fill it in.
 # A person sets every money line here. The ads-engineer reads this file; it never edits caps, the limit,
-# the qualified line or the consent flag.
+# the qualified line, the consent flag or the special ad category.
 # Placeholders only. Account ids belong in the business's private repo, never in this public kit.
 
 business: Acme Plumbing                 # display name for reports
@@ -21,6 +21,20 @@ platforms:
     ad_account_id: ""                   # act_<digits> (private repo only)
     pixel_id: ""                        # dataset / pixel id
     page_id: ""
+
+# ---------------------------------------------------------------------------
+# Special ad category (references/special-ad-categories.md). A PERSON picks it for this business; the
+# agent never picks or changes it. When unsure, ask before any ad runs, and pick the stricter answer.
+#   none        the ads are not about housing, jobs or credit
+#   housing     homes, homesites or lots, apartments for sale or rent (scope UNCONFIRMED for home
+#               insurance, mortgage, home improvement: see the reference)
+#   employment  job ads, hiring, recruiting
+#   credit      loans, cards, financing, other financial products (Meta FINANCIAL_PRODUCTS_SERVICES)
+# Not none: Meta campaigns must declare it (with the countries below); no age, gender or ZIP targeting;
+# radius >= 15 mi / 25 km on Meta, >= 1 km on Google; no lookalikes. With mktdata, the owner sets the same
+# two lines on the Settings screen, and mktdata refuses a new ad or a restart that breaks the rules.
+special_ad_category: none               # none | housing | employment | credit
+special_ad_countries: [US]              # ISO 3166-1 alpha-2 codes the ads reach (Meta special_ad_category_country)
 
 # ---------------------------------------------------------------------------
 # Hard caps. Never exceeded, by anyone or anything. 0 = no spend allowed.
@@ -100,7 +114,7 @@ call_source:
 
 # ---------------------------------------------------------------------------
 # Where data comes from. With mktdata live, the owner's settings in mktdata (caps, standing limit,
-# loss rule, qualified line, consent, outcome_source; Settings screen) are the ones that count. Keep
+# loss rule, qualified line, consent, outcome_source, special ad category; Settings screen) are the ones that count. Keep
 # the lines above the same as mktdata's so the file path agrees. references/mktdata-requests.md
 data:
   mktdata:
