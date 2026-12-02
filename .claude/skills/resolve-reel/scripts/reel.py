@@ -1767,7 +1767,33 @@ def finish(render, master, style):
     m = re.search(r'Normalization Type:\s*(\w+)', r.stdout + r.stderr)
     out = {'master': str(master), 'normalization': f'loudnorm {m.group(1)}' if m else ''}
     out.update(peak_guard(master, float(au.get('true_peak', -1.5))))
+    out.update(keep_render_video(render, master))
     return out
+
+
+H264_TAGS = 'h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0'
+
+
+def keep_render_video(render, master):
+    """finish-reel re-encodes the picture twice (spine normalize, then the final CRF encode) but
+    changes only the audio here (--skip-lut --no-eq --no-captions, no cover). Three lossy
+    generations left uploads at 6.5-10.8 Mb/s and soft. Put the Resolve render's video back
+    (stream copy, one encode) under the finished audio, tag it BT.709 (the ffmpeg 8 filter
+    graph drops the transfer tag), +faststart. Guard: the master picture must match the render
+    (PSNR >= 33 dB on the first 90 frames), else keep the master and say so."""
+    r = subprocess.run(['ffmpeg', '-hide_banner', '-i', str(master), '-i', str(render), '-lavfi',
+                        '[0:v][1:v]psnr', '-frames:v', '90', '-f', 'null', '-'], capture_output=True, text=True)
+    m = re.search(r'average:([\d.]+|inf)', r.stderr)
+    db = float('inf') if m and m.group(1) == 'inf' else float(m.group(1)) if m else 0.0
+    if db < 33.0:
+        return {'delivery_video': 'finish re-encode', 'delivery_warning': f'picture differs from render ({db:.1f} dB)'}
+    tmp = master.with_name(master.stem + '.deliver' + master.suffix)
+    subprocess.run(['ffmpeg', '-y', '-hide_banner', '-loglevel', 'error', '-i', str(render), '-i', str(master),
+                    '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy', '-bsf:v', H264_TAGS,
+                    '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709',
+                    '-movflags', '+faststart', '-shortest', str(tmp)], check=True)
+    tmp.replace(master)
+    return {'delivery_video': 'resolve render (stream copy)', 'picture_match_db': round(db, 1)}
 
 
 def peak_guard(master, tp_target):
