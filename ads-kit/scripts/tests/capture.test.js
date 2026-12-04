@@ -244,7 +244,7 @@ test('bad input: control characters stripped, long values capped, bad encoding s
   const long = 'a'.repeat(600);
   visit({ jar, url: `${SITE}/?utm_campaign=%0Aspring%00&utm_term=${long}&gclid=%E0%A4%A&utm_source=ok`, forms: [form] });
   assert.equal(form.value('utm_campaign'), 'spring');
-  assert.equal(form.value('utm_term').length, 255);
+  assert.equal(form.value('utm_term').length, 200);
   assert.equal(form.value('gclid'), '');
   assert.equal(form.value('utm_source'), 'ok');
 });
@@ -322,7 +322,7 @@ test('tampered cookie: unknown keys, non-strings and control characters are drop
   const { first } = cap.read();
   assert.deepEqual(Object.keys(first).sort(), ['first_seen', 'gclid', 'utm_campaign']);
   assert.equal(first.gclid, 'ok-id');
-  assert.equal(first.utm_campaign.length, 255);
+  assert.equal(first.utm_campaign.length, 200);
 
   jar.store.set('_adsc_ft', encodeURIComponent(JSON.stringify(['gclid', 'x'])));
   assert.equal(cap.read().first, null);
@@ -526,4 +526,30 @@ test('tampered or hand-edited values are cleaned again: stored cookie and form f
   const b = cap.attribution(form);
   assert.equal(b.content_id, undefined);
   assert.equal(b.referrer, 'https://ref.example/p');
+});
+
+test('values stay under the CRM intake caps: UTMs cut, long click ids dropped', () => {
+  const form = fakeForm('f');
+  const utm = 'u'.repeat(300);
+  const gclid = 'g'.repeat(201);
+  const fbclid = 'f'.repeat(500);
+  const jar = fakeJar();
+  jar.store.set('_fbp', 'p'.repeat(201));
+  visit({ jar, url: `${SITE}/?utm_campaign=${utm}&gclid=${gclid}&fbclid=${fbclid}&msclkid=ok`, forms: [form] });
+  assert.equal(form.value('utm_campaign').length, 200);
+  assert.equal(form.value('gclid'), '');
+  assert.equal(form.value('fbclid'), fbclid);
+  assert.equal(form.value('msclkid'), 'ok');
+  assert.equal(form.value('_fbp'), '');
+  assert.ok(form.value('_fbc').endsWith(fbclid) && form.value('_fbc').length <= 600);
+});
+
+test('attribution() without a form caps an old cookie value (from a 255-cap capture.js)', () => {
+  const jar = fakeJar();
+  jar.store.set('_adsc_ft', encodeURIComponent(JSON.stringify({ utm_source: 's'.repeat(255), ttclid: 't'.repeat(255), first_seen: '2026-11-01T00:00:00.000Z' })));
+  const document = fakeDocument({ jar });
+  const cap = AdsCapture.create({ document, location: loc(`${SITE}/about`), now: () => new Date('2026-12-04T00:00:00Z') }, { consent: () => true });
+  const a = cap.attribution();
+  assert.equal(a.utm_source.length, 200);
+  assert.equal(a.ttclid, undefined);
 });
