@@ -60,6 +60,12 @@
   var FIRST_COOKIE = '_adsc_ft';
   var LAST_COOKIE = '_adsc_lt';
   var MAX_LEN = 255;
+  // The CRM intake caps (its ATTR_MAX). A longer value refuses the whole lead there, so we keep under them.
+  // UTMs are cut to the cap; a click id or Meta id over its cap is dropped, since a cut id matches nothing.
+  var CAP = { utm_source: 200, utm_medium: 200, utm_campaign: 200, utm_content: 200, utm_term: 200,
+    gclid: 200, gbraid: 200, wbraid: 200, fbclid: 500, msclkid: 200, ttclid: 200, li_fat_id: 200,
+    _fbc: 600, _fbp: 200 };
+  var CUT_OK = UTMS;
   var MAX_URL_LEN = 1000;
   var MAX_REF_LEN = 500;
   var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -157,6 +163,14 @@
     return clean(noHash.slice(0, q) + (keep.length ? '?' + keep.join('&') : ''), MAX_URL_LEN);
   }
 
+  // One URL or cookie value, under the CRM cap for its key.
+  function capped(k, v) {
+    var max = CAP[k] || MAX_LEN;
+    if (CUT_OK.indexOf(k) >= 0) return clean(v, max);
+    var c = clean(v, 4096);
+    return c.length > max ? '' : c;
+  }
+
   function cleanContentId(v) {
     var c = clean(v, MAX_LEN); // check the whole value; never truncate into a match
     return UUID.test(c) ? c : '';
@@ -167,7 +181,7 @@
     if (k === 'landing_page') return cleanLanding(v);
     if (k === 'referrer') return cleanReferrer(v);
     if (k === 'content_id') return cleanContentId(v);
-    return clean(v, MAX_LEN);
+    return capped(k, v);
   }
 
   function hostOf(url) {
@@ -230,12 +244,12 @@
       var hasSignal = false;
       for (var i = 0; i < URL_KEYS.length; i++) {
         var k = URL_KEYS[i];
-        var v = clean(q[k], MAX_LEN);
+        var v = capped(k, q[k]);
         if (v) { touch[k] = v; hasSignal = true; }
       }
       // LinkedIn may keep li_fat_id in its own first-party cookie.
       if (!touch.li_fat_id) {
-        var li = clean(readCookies(doc).li_fat_id, MAX_LEN);
+        var li = capped('li_fat_id', readCookies(doc).li_fat_id);
         if (li) touch.li_fat_id = li;
       }
       touch.landing_page = cleanLanding(loc.href);
@@ -289,11 +303,11 @@
     // Meta browser ids. _fbc is built from the newest fbclid when the pixel has not set it.
     function metaIds(state) {
       var c = readCookies(doc);
-      var fbc = clean(c._fbc, MAX_LEN);
-      var fbp = clean(c._fbp, MAX_LEN);
+      var fbc = capped('_fbc', c._fbc);
+      var fbp = capped('_fbp', c._fbp);
       if (!fbc && state.last && state.last.fbclid) {
         var t = Date.parse(state.last.last_seen || '') || now().getTime();
-        fbc = 'fb.1.' + t + '.' + state.last.fbclid;
+        fbc = capped('_fbc', 'fb.1.' + t + '.' + state.last.fbclid);
       }
       return { fbc: fbc, fbp: fbp };
     }
@@ -349,7 +363,7 @@
           var input = typeof form.querySelector === 'function' ? form.querySelector('input[name="' + k + '"]') : null;
           v = input ? cleanValue(k, input.value) : '';
         } else {
-          v = map[k] || '';
+          v = map[k] ? cleanValue(k, map[k]) : ''; // a cookie from an older capture.js may hold a longer value
         }
         if (k === 'first_seen_at' && v && !ISO_Z.test(v)) v = '';
         if (v) out[k] = v;

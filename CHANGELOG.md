@@ -2,6 +2,9 @@
 
 Plain-language history of the 1610 Marketing Toolkit. Newest first.
 
+## 2026-12-04
+- ads-kit capture script: tracking values now stay under the CRM's limits, so a lead with a very long ad tag is no longer refused. Long UTM tags are cut to 200 characters; a click id that is too long is left out (a cut id matches nothing).
+
 ## 2026-11-30
 - ads-kit 0.3: ads for homes, jobs or credit now follow the ad platforms' special-category rules. Setup asks a person which category the business is in (housing, employment, credit or none) and where the ads run. Campaign builds keep audiences inside the rules (no age, gender or ZIP targeting, a wide enough radius, no lookalikes, the category declared on the Meta campaign). Reviews flag a live campaign that breaks them, and the tracking check reports the category state. The marketing data tool also refuses a new ad or a restart that breaks the rules. The exact scope of "housing" (home insurance, mortgage, home improvement) is not confirmed yet, so when unsure the kit asks.
 
