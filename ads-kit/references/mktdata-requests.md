@@ -40,7 +40,7 @@ Campaign names, ad names, `utm_campaign` / `utm_content` values, page paths, not
 | Request | Input | Rule |
 |---|---|---|
 | `propose_change` | `request`* (pause_ad, restart_ad, set_budget, create_ad), `input`*, `reason`*, `expected_effect`*, `evidence` | Your only way to change money. It proposes; it never runs. Shapes and rules: `change-queue.md`. Check `list_proposals` first so you do not propose the same change twice |
-| `record_outcome` | `outcomes`*: up to 200 rows of `stage`* (lead, qualified, won), `occurred_at`* (UTC, ends in `Z`), `source`* (csv, manual), `external_id`*, and optional `campaign_id`, `content_id`, `party_id`, `opportunity_id`, `utm_campaign`, `utm_content`, click ids, `amount_minor` + `currency` | Only when `outcome_source` is `csv` (below). `external_id` = the row's own key in its source, so sending a row again changes nothing. **No names, emails or phones**; a person is only a `party_id` or `opportunity_id` |
+| `record_outcome` | `outcomes`*: up to 200 rows of `stage`* (lead, qualified, won), `occurred_at`* (UTC, ends in `Z`), `source`* (csv, manual, crm), `external_id`*, and optional `campaign_id`, `content_id`, `party_id`, `opportunity_id`, `utm_campaign`, `utm_content`, click ids, `amount_minor` + `currency` | Only when `outcome_source` is `csv` (below). `external_id` = the row's own key in its source, so sending a row again changes nothing. **No names, emails or phones**; a person is only a `party_id` or `opportunity_id` |
 | `record_outcome_daily` | `rows`*: up to 200 of `cohort_day`*, `stage`*, `count`*, and optional `utm_campaign`, `content_id`, `amount_minor` + `currency` | **Only the scheduled daily review, run as the owner or an admin with all areas**, and only when `outcome_source` is `crm` (`ads-review` step 3). mktdata refuses anyone else with `forbidden` |
 | `match_row` | `id`*, `expected_version`*, `action`* (match, dismiss), one of `content_id` / `campaign_id` / `party_id` / `opportunity_id`, or `note` for a dismiss | Only when the match is certain: the ad name or `utm_content` carries a note id that `list_content` shows as one piece's `note_ref`. Not certain: leave it for a person |
 | `upsert_content` | `path`* (the note's repo path, ends `.md`), `title`*, `kind`*, `note_ref`, `hook`, `format`; `id` + `expected_version` to update | Index a content note. A new piece starts `draft`; only a person approves it for the library |
@@ -60,6 +60,15 @@ These are a person's job on the mktdata screen. The connector refuses them, and 
 | `add_source`, `update_source`, `request_pull` | Owner or admin, Sources screen: connect an account, change it, pull now. A token is never typed into chat |
 | `send_conversions`, `list_sendback` | Owner: conversion send-back to Google and Meta, off by default (`data-manager.md`) |
 
+## CRM reads for the outcome sync
+
+The scheduled daily review, run as the owner (or an admin with all areas), reads these CRM requests through the same connector. Nothing else calls them.
+
+| Request | Input (`*` = required) | Answers |
+|---|---|---|
+| `opportunities_by_campaign` | `from`, `to` (UTC days, on the lead's created day), `reached_stage` (a CRM stage key), `pipeline_key` (only when the CRM asks for it) | Per `utm_campaign` (safe form) and `content_id`: `leads`, `won`, `won_amount_minor` + `currency` (owner only), and with `reached_stage` also `reached` = leads that ever reached that stage or a later one |
+| `opportunities_reached_stage` | `reached_stage`*, `pipeline_key`, `from`, `to` (UTC days, on `reached_at`), `limit` (up to 200), `cursor` | One row per lead that reached the stage: `opportunity_id`, `party_id`, `created_at`, `reached_at`, `stage_category`, `utm_campaign`, `utm_content` (safe form), `content_id`, `gclid`, `gbraid`, `wbraid`, `fbclid`, and `amount_minor` + `currency` on a won lead (owner only). No names, emails or phones |
+
 ## Which outcomes count: `outcome_source`
 
 The same sale can reach mktdata from the CRM's daily counts, from a Notion database and from a CSV. To count it once, the owner picks **one** source in Settings (`set_config`, `outcome_source`), and every read (`funnel`, `spend_by_content`, `outcomes_by_campaign`, `creative_grid`) counts only that one. Read it with `get_config` at the start of each job.
@@ -67,7 +76,7 @@ The same sale can reach mktdata from the CRM's daily counts, from a Notion datab
 | `outcome_source` | Counted rows | Your write |
 |---|---|---|
 | `csv` (the default) | Rows sent with `record_outcome` (source `csv` or `manual`) | `record_outcome` from `tracking/revenue-attribution.csv` or a person's numbers |
-| `crm` | The CRM's daily counts (`record_outcome_daily`, a cohort by lead day) | The scheduled daily review syncs them (owner or admin with all areas only) |
+| `crm` | The CRM's daily counts (`record_outcome_daily`, a cohort by lead day) | The scheduled daily review syncs them (owner or admin with all areas only). When send-back is on, it also sends the per-lead `qualified` and `won` rows with `record_outcome` source `crm` (`ads-review` step 3): they go to the ad platforms but are never counted, so nothing counts twice |
 | `notion` | Rows the tool pulls itself from the Notion source | None |
 
 The default is `csv`, so a business that keeps its outcomes in the CRM shows no CRM counts until the owner switches `outcome_source` to `crm` on the Settings screen. You never switch it (`set_config` is screen only); tell the person. Writing to a source that is not the counted one does not show in any number. Do not do it to "fill a gap": say the gap, and if the source looks wrong, list it for the owner.

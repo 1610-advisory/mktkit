@@ -2,6 +2,9 @@
 
 Plain-language history of the 1610 Marketing Toolkit. Newest first.
 
+## 2026-12-09
+- ads-kit: the daily review now counts qualified leads from the CRM. It uses the CRM stage named in the config (`conversions.qualified_crm_stage`): a lead that reached that stage or a later one counts as qualified on its lead day. When the owner has turned on send-back, the review also sends each qualified and won lead (with its click ids, and the sale amount for a won lead) to the marketing data tool. The tool can then report it to Google and Meta. These per-lead rows are never counted twice.
+
 ## 2026-12-04
 - ads-kit capture script: tracking values now stay under the CRM's limits, so a lead with a very long ad tag is no longer refused. Long UTM tags are cut to 200 characters; a click id that is too long is left out (a cut id matches nothing).
 
