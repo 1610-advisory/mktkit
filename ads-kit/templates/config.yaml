@@ -88,7 +88,7 @@ conversions:
   lead: "A real contact through a tracked path: form, call or booking. Spam and duplicates excluded."
   qualified: ""                         # ONE line, set by a person or a CRM stage, e.g. "a person talked to them and the job is in the service area"
   qualified_crm_stage: ""               # CRM stage KEY that means qualified (e.g. "estimate"); the daily sync counts leads that reached it or later
-  won_crm_stage: ""                     # CRM stage KEY that counts as won for send-back (e.g. the "under contract" stage); empty = the CRM's won stage
+  won_crm_stage: ""                     # CRM stage KEY that counts as won (e.g. the "under contract" stage); empty = no won rows sent back
   crm_pipeline: ""                      # CRM pipeline key, only if the CRM says the stage key is in more than one pipeline
   won: "Sale recorded in the CRM with an amount."
   platform_claims_label: "platform claim"   # how platform-reported conversions are labelled beside ours
