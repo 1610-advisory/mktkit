@@ -317,6 +317,15 @@ def test_a_waived_edge_still_moves_off_the_word(media, tmp_path):
     assert not any(m.startswith('H in') for m in g['moved'])          # 4.0 s is quiet already
 
 
+def test_captions_drop_a_word_that_is_mostly_after_the_cut(media, tmp_path):
+    doc = edit_doc(media)
+    doc['spine'][1]['out_s'] = 8.75                                   # "juliet" runs 8.6-8.98
+    plan = reel.normalize(doc, tmp_path / 'edit.json', json.loads(media['style'].read_text()))
+    g = reel.graphics(plan, json.loads(media['style'].read_text()), str(media['style']), tmp_path, tmp_path / 'c')
+    srt = Path(g['srt']).read_text()
+    assert 'india' in srt and 'juliet' not in srt
+
+
 def test_words_check_edge_cases(media, tmp_path, monkeypatch):
     style = json.loads(media['style'].read_text())
     video = make_clip(tmp_path / 'master.mp4', 13.0)

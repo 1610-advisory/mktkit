@@ -3,7 +3,7 @@
 Plain-language history of the 1610 Marketing Toolkit. Newest first.
 
 ## 2026-12-15
-- Reels no longer lose the ends of words. When two words run together at a cut, the build now finds the real gap between them instead of trusting the transcript's timing. Every finished reel is also transcribed again, and the check fails if the first or last word of any clip is missing. The cut check also no longer skips back over a whole word to find silence, and cuts stay on the same frame when a reel is rebuilt.
+- Reels no longer lose the ends of words. When two words run together at a cut, the build now finds the real gap between them instead of trusting the transcript's timing. Every finished reel is also transcribed again, and the check fails if the first or last word of any clip is missing. The cut check also no longer skips back over a whole word to find silence, and cuts stay on the same frame when a reel is rebuilt. Captions leave out a word that is mostly after the cut.
 - A color grade set by hand on a shot is now applied. Before, some styles dropped it without a warning.
 
 ## 2026-12-09

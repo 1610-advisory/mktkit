@@ -2066,13 +2066,15 @@ def check_words(video, plan, work):
         for w in near:
             mid, kept = (w[0] + w[1]) / 2, min(w[1], b) - max(w[0], a)
             if kept > 0.08 and not a <= mid < b:
-                halves.append((s, 'first' if mid < a else 'last', w[2]))
+                side = 'first' if mid < a else 'last'
+                if f"{s['k']} {'in' if side == 'first' else 'out'}" not in plan['continuous']:     # the take runs on
+                    halves.append((s, side, w[2]))
         if not ws:
             continue
         segs[s['k']] = (s, ws)
         expected += [(s['k'], ('first and last' if len(ws) == 1 else 'first' if n == 0 else
                                'last' if n == len(ws) - 1 else None), w) for n, w in enumerate(ws)]
-    if not expected:
+    if not expected and not halves:
         return {'status': 'na', 'detail': 'no word transcript for the spine'}
     try:
         with tempfile.TemporaryDirectory() as td:
