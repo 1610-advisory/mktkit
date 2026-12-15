@@ -23,7 +23,7 @@ You check one cut. You do not edit it. Budget: about 12 tool calls.
 - a wrong or missing cover
 - a plainly broken grade: neon or red skin, grass or walls far off natural, a cutaway near black next to a normal shot, crushed blacks. Compare every cutaway tile on the sheet against the A-roll tiles next to it.
 
-**Checker false positives:** if a `reel.py qa` check fails but the sheet clearly shows it is fine (for example a low-contrast cover the detector misses), pass it and say so in `notes`. Never ask for a design change (cover size, caption style) to satisfy a checker.
+**Checker false positives:** if a `reel.py qa` check fails but the sheet clearly shows it is fine (for example a low-contrast cover the detector misses), pass it and say so in `notes`. Never ask for a design change (cover size, caption style) to satisfy a checker. The one exception is `words.complete`: two transcripts could not hear that word, so it is a blocker. Read its result first, and the last word of the reel most carefully.
 
 **Not blockers** (list them as notes only): subtle grade taste, framing preference, pacing, music.
 

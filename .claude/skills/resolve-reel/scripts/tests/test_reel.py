@@ -20,6 +20,11 @@ HERE = Path(__file__).resolve().parent
 REEL_PY = HERE.parent / 'reel.py'
 FPS = '30000/1001'
 
+# No speech model in the tests: the qa read-back uses this stand-in, which hears $FAKE_HEARD.
+FAKE_ASR = HERE / 'fake_transcribe.py'
+os.environ['REEL_TRANSCRIBE'] = str(FAKE_ASR)
+os.environ.setdefault('FAKE_HEARD', 'echo foxtrot golf alpha beta gamma delta echo foxtrot golf hotel india juliet')
+
 spec = importlib.util.spec_from_file_location('reel', REEL_PY)
 reel = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reel)
@@ -245,6 +250,109 @@ def test_continuous_join_is_not_an_edge_and_overlap_fails(media, tmp_path):
     doc['spine'][1]['out_s'] = 4.7                                       # 0.2 s plays twice
     with pytest.raises(reel.GateError, match='overlaps'):
         reel.normalize(doc, write_edit(tmp_path / 'over', doc), style)
+
+
+# ---------------------------------------------------------------- whole words
+
+def tone_word(path, spans, seconds=6.0, floor=0.003):
+    """Speech-like spans (start, end, level at start, level at end) over a steady room noise."""
+    expr = '+'.join(f'between(t,{a},{b})*({v0}+({v1}-{v0})*(t-{a})/({b}-{a}))' for a, b, v0, v1 in spans)
+    ff('-f', 'lavfi', '-i', f"aevalsrc=exprs='0.5*sin(2*PI*300*t)*({expr})+{floor}*(random(0)*2-1)':s=48000:d={seconds}",
+       '-c:a', 'pcm_s16le', path)
+    return path
+
+
+def gap(path, t, side):
+    cc = reel.cut_check()
+    return cc.word_gap(cc.loudness(cc.decode(str(path))), t, side)
+
+
+def test_word_gap_keeps_the_end_of_a_word(tmp_path):
+    # the word decays until 2.30, the next one starts at 2.40; the transcript says the word ends at 2.00
+    w = tone_word(tmp_path / 'decay.wav', [(1.0, 2.0, 0.8, 0.8), (2.0, 2.30, 0.8, 0.02), (2.40, 3.0, 0.8, 0.8)])
+    assert 2.25 <= gap(w, 2.00, 1) <= 2.40
+    assert gap(w, 2.36, 1) == pytest.approx(2.36)                     # already in the dip: left alone
+    assert 2.28 <= gap(w, 2.60, -1) <= 2.40                           # an in-edge inside the next word goes back
+
+
+def test_word_gap_keeps_a_final_released_t(tmp_path):
+    # vowel to 2.0, 80 ms closure, 30 ms puff, then room noise
+    w = tone_word(tmp_path / 'puff.wav', [(1.0, 2.0, 0.8, 0.8), (2.08, 2.11, 0.3, 0.3)])
+    assert 2.11 <= gap(w, 1.95, 1) <= 2.16
+
+
+def test_the_first_sound_of_the_next_word_is_not_a_final_t(tmp_path):
+    # "time. So": a 60 ms s at 2.10, a 20 ms dip, then the vowel
+    w = tone_word(tmp_path / 'so.wav', [(1.0, 2.0, 0.8, 0.8), (2.10, 2.16, 0.2, 0.2), (2.18, 2.8, 0.8, 0.8)])
+    assert 2.0 <= gap(w, 1.95, 1) <= 2.10
+
+
+def test_edges_never_jump_over_a_word_to_find_silence(tmp_path, capsys):
+    # "here. We're": 50 ms between the words, real silence only before "here"
+    w = tone_word(tmp_path / 'here.wav', [(1.50, 1.75, 0.8, 0.8), (1.80, 3.0, 0.8, 0.8)])
+    cc = reel.cut_check()
+    plan = {'spine': [{'in': 1.80, 'out': 3.05, 'audio': str(w)}]}
+    assert cc.check_edges(plan, str(tmp_path / 'plan.json'), True, 0.40) == 3
+    assert 'NO CLEAN EDGE' in capsys.readouterr().out and plan['spine'][0]['in'] == 1.80
+
+
+def test_a_waived_edge_still_moves_off_the_word(media, tmp_path):
+    """The bug: edge_exceptions on every edge let a build cut words at the transcript's times."""
+    doc = edit_doc(media)
+    doc['punches'] = []
+    doc['spine'][1]['out_s'] = 8.9                                    # the word sounds until 9.0
+    doc['edge_exceptions'] = {'K1 out': 'run-together words', 'H in': 'run-together words'}
+    ep = write_edit(tmp_path / 'waived', doc)
+    plan = reel.normalize(doc, ep, json.loads(media['style'].read_text()))
+    g = reel.run_gates(plan, tmp_path / 'waived' / '.reel-cache')
+    assert any(m.startswith('K1 out 8.91->') for m in g['moved']), g['moved']
+    assert plan['spine'][1]['src_out'] / plan['fps'] >= 9.0
+    assert not any(m.startswith('H in') for m in g['moved'])          # 4.0 s is quiet already
+
+
+def test_a_hand_set_cdl_is_not_a_passthrough():
+    """display_referred "none" skips every passthrough shot, so listing a fixed CDL there dropped its grade."""
+    cdl = {'slope': 0.85, 'offset': [0.006, 0.01, 0.009], 'sat': 0.68}
+    plan = {'spine': [{'k': 'H', 'clip': 'C1'}], 'punches': [], 'clips': {'C1': {}}, 'probes': {}}
+    gr = {'cdl': {'C1': {'slope': 1.0}}}
+    assert reel.apply_cdl_overrides({'grade': {'shots': {'C1': {'items': ['H'], 'cdl': cdl}}}}, plan, gr) == []
+    assert gr['cdl']['C1'] == cdl
+    gr = {'cdl': {'C1': {'slope': 1.0}}}
+    assert reel.apply_cdl_overrides({'grade': {'shots': {'C1': {'items': ['H'], 'cdl': 'passthrough'}}}}, plan, gr) == ['C1']
+
+
+def test_a_written_back_edge_keeps_its_frame():
+    fps = 30000 / 1001
+    for f in range(0, 9000, 7):
+        assert reel.fl(round(f / fps, 4) * fps) == f and reel.ce(round(f / fps, 4) * fps) == f
+
+
+def test_missing_edge_words():
+    exp = [('H', 'first', "We're"), ('H', None, 'remodeling'), ('H', 'last', 'time.'),
+           ('K8', 'first', 'work'), ('K8', None, 'this'), ('K8', 'last', 'house.')]
+    assert reel.missing_edge_words(exp, "We\u2019re remodeling time work this house".split()) == []
+    assert reel.missing_edge_words(exp, 'remodeling time. work this out.'.split()) == [
+        ('H', 'first', "We're"), ('K8', 'last', 'house.')]
+    assert reel.missing_edge_words(exp, "We're remodelling time work that house".split()) == []   # inner slips pass
+    assert reel.missing_edge_words([('K3', 'first', '2018-19')], ['2018', '19,']) == []
+
+
+def test_qa_fails_on_a_cut_off_last_word(media, tmp_path, monkeypatch):
+    plan = reel.normalize(edit_doc(media), tmp_path / 'edit.json', json.loads(media['style'].read_text()))
+    video = make_clip(tmp_path / 'master.mp4', 13.0)
+    whole = ' '.join(w[2] for s in plan['spine'] for w in reel.load_words(str(media['words']))
+                     if s['src_in'] <= (w[0] + w[1]) / 2 * plan['fps'] < s['src_out'])
+    monkeypatch.setenv('FAKE_HEARD', whole)
+    assert reel.check_words(video, plan, tmp_path)['status'] == 'pass', reel.check_words(video, plan, tmp_path)
+    monkeypatch.setenv('FAKE_HEARD', whole.replace('juliet', 'jewel'))
+    c = reel.check_words(video, plan, tmp_path)
+    assert c['status'] == 'fail' and 'K1 last word "juliet."' in c['detail']
+    monkeypatch.setenv('FAKE_HEARD_LARGE', whole)                     # the second model hears it: not a fail
+    assert reel.check_words(video, plan, tmp_path)['status'] == 'warn'
+    doc = edit_doc(media)
+    doc['spine'][1]['out_s'] = 8.9                                    # unless the cut is inside the sound
+    cut = reel.normalize(doc, tmp_path / 'edit.json', json.loads(media['style'].read_text()))
+    assert reel.check_words(video, cut, tmp_path)['status'] == 'fail'
 
 
 # ---------------------------------------------------------------- build (FakeBackend, full pipeline)

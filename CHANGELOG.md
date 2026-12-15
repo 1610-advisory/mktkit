@@ -2,6 +2,10 @@
 
 Plain-language history of the 1610 Marketing Toolkit. Newest first.
 
+## 2026-12-15
+- Reels no longer lose the ends of words. When two words run together at a cut, the build now finds the real gap between them instead of trusting the transcript's timing. Every finished reel is also transcribed again, and the check fails if the first or last word of any clip is missing. The cut check also no longer skips back over a whole word to find silence, and cuts stay on the same frame when a reel is rebuilt.
+- A color grade set by hand on a shot is now applied. Before, some styles dropped it without a warning.
+
 ## 2026-12-09
 - ads-kit: the daily review now counts qualified leads from the CRM. It uses the CRM stage named in the config (`conversions.qualified_crm_stage`): a lead that reached that stage or a later one counts as qualified on its lead day. When the owner has turned on send-back, the review also sends each qualified and won lead (with its click ids, and the sale amount for a won lead) to the marketing data tool. The tool can then report it to Google and Meta. These per-lead rows are never counted twice.
 

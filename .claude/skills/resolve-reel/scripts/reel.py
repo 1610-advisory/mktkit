@@ -41,7 +41,7 @@ edit.json (what `build` and `qa` read; times on a clip are SOURCE time, `at` is 
     {"k": "P1", "clip": "C2", "src_in_s": 29.6, "dur_s": 1.6, "at_s": 10.54,
      "shows": "what the viewer sees", "line": "what is said over it"}
   ],
-  "edge_exceptions": {"K1 in": "run-together words: quietest 10 ms + 1-frame fade"},
+  "edge_exceptions": {"K1 in": "runs into the word before"},  # rare: the build puts it in the dip + 1-frame fade
   "grade": {                                 # optional; default = one shot per clip, faces found
     "shots": {                               # automatically, B-roll matched to the first A-roll shot
       "A":  {"items": ["H", "K1"], "stills": {"A1": 60}, "faces": {"A1": "auto"}},
@@ -87,7 +87,7 @@ CUT_SCRIPTS = SKILLS / 'cut-video' / 'scripts'
 CONTACT_SHEET = CUT_SCRIPTS / 'contact-sheet.py'
 FINISH = CUT_SCRIPTS / 'finish-reel.py'
 QA_REEL = CUT_SCRIPTS / 'qa-reel.py'
-TRANSCRIBE = SKILLS / 'transcribe-audio' / 'scripts' / 'transcribe.py'
+TRANSCRIBE = Path(os.environ.get('REEL_TRANSCRIBE') or SKILLS / 'transcribe-audio' / 'scripts' / 'transcribe.py')
 HOUSE_GRAPHICS = SCRIPTS / 'house_graphics.py'
 RESOLVE_OPS = SCRIPTS / 'resolve_ops.py'
 CUT_CHECK = SCRIPTS / 'cut_check.py'
@@ -138,7 +138,7 @@ def file_sha(p, n=12):
 
 
 def run(cmd, check=True):
-    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True)
+    r = subprocess.run([str(c) for c in cmd], capture_output=True, encoding='utf-8', errors='replace')
     if check and r.returncode != 0:
         tail = (r.stderr or r.stdout).strip().splitlines()[-6:]
         raise subprocess.CalledProcessError(r.returncode, cmd, r.stdout, '\n'.join(tail))
@@ -545,12 +545,15 @@ def prep_markdown(prep, style):
 
 # ---------------------------------------------------------------- edit.json -> plan
 
+FRAME_EPS = 2e-3      # edit.json keeps 4 decimals; without this every rebuild moved an edge one more frame
+
+
 def fl(x):
-    return int(math.floor(x + 1e-6))
+    return int(math.floor(x + FRAME_EPS))
 
 
 def ce(x):
-    return int(math.ceil(x - 1e-6))
+    return int(math.ceil(x - FRAME_EPS))
 
 
 def normalize(edit, edit_path, style=None, probes=None):
@@ -702,6 +705,37 @@ def cut_plan(plan):
 EDGE_RE = re.compile(r'\b(in|out)\s+(-?[\d.]+)\s+(ok|-> ([\d.]+)|NO CLEAN EDGE)')
 
 
+def settle_waived(plan, max_move=0.40):
+    """edge_exceptions waives "no silence here", never a whole word: put each waived edge in the dip
+    between the two words. (2026-12-15: an editor waived every edge of a reel at the transcript's
+    word times, and the last word and five others lost their ends.)"""
+    cc, fps, levels, moved = cut_check(), plan['fps'], {}, []
+    for s in plan['spine']:
+        src = plan['clips'][s['clip']].get('audio') or plan['clips'][s['clip']]['path']
+        for side, sign in (('in', -1), ('out', 1)):
+            name = f"{s['k']} {side}"
+            if name not in plan['exceptions'] or name in plan['continuous']:
+                continue
+            if src not in levels:
+                try:
+                    levels[src] = cc.loudness(cc.decode(src))
+                except subprocess.CalledProcessError:
+                    raise GateError(f'gate edges: cannot decode audio ({src})')
+            old = s['src_' + side]
+            t = cc.word_gap(levels[src], old / fps, sign, max_move)
+            new = fl(t * fps) if side == 'in' else ce(t * fps)
+            # Rounding to frames may touch the next sound by part of a frame; the 1-frame fade covers it.
+            if (new - old) * sign > 0:
+                s['src_' + side] = new
+                moved.append(f'{name} {old / fps:.2f}->{new / fps:.2f}')
+    for x, y in zip(plan['spine'], plan['spine'][1:]):
+        if x['clip'] == y['clip'] and f"{x['k']} out" not in plan['continuous'] \
+                and y['src_in'] < x['src_out'] <= y['src_in'] + round(fps):
+            raise GateError(f"gate edges: {x['k']}/{y['k']} overlap once their words are whole; move the cut, or "
+                            'make the join meet (one continuous take with a framing change)')
+    return moved
+
+
 def run_gates(plan, cache, max_move=0.40):
     """cut_check edges --fix (moves written into the plan, punches kept on their source moment),
     then cut_check aroll. Returns a record; raises GateError on a failing gate."""
@@ -711,7 +745,8 @@ def run_gates(plan, cache, max_move=0.40):
     for p in plan['punches']:
         seg = next(s for s in plan['spine'] if s['rec_in'] <= p['at'] < s['rec_out'])
         anchors.append((seg['k'], seg['src_in'] + p['at'] - seg['rec_in']))
-    moved, last = [], ''
+    moved, last = settle_waived(plan, max_move), ''
+    relayout(plan)
     cache.mkdir(parents=True, exist_ok=True)
     tmp = cache / 'cut.json'
     for _ in range(3):
@@ -753,8 +788,8 @@ def run_gates(plan, cache, max_move=0.40):
         for side, _t, status, _to in EDGE_RE.findall(ln):
             if status != 'ok' and f'{k} {side}' not in plan['exceptions'] \
                     and f'{k} {side}' not in plan['continuous']:
-                bad.append(f'{k} {side}: ' + ('no clean edge (add to edge_exceptions with a 1-frame fade, '
-                                               'or move the cut)' if status.startswith('NO') else f'wants {status}'))
+                bad.append(f'{k} {side}: ' + ('no clean edge (move the cut to a pause; only if two words run '
+                                               'together, add this one edge to edge_exceptions)' if status.startswith('NO') else f'wants {status}'))
     if bad:
         raise GateError('gate edges: ' + '; '.join(bad))
     code, out = capture(cc.check_aroll, cp)
@@ -985,7 +1020,8 @@ def apply_cdl_overrides(edit, plan, gr):
                 fixed = 'passthrough'
         if fixed is not None:
             gr['cdl'][name] = dict(PASSTHROUGH_CDL) if fixed == 'passthrough' else fixed
-            done.append(name)
+            if fixed == 'passthrough':      # a hand-set CDL is a grade: it keeps its look LUT and vignette
+                done.append(name)
     return done
 
 
@@ -1967,6 +2003,87 @@ def short(v, n=4):
     return v
 
 
+def norm_word(w):
+    return re.sub(r"[^a-z0-9]", '', w.lower().replace('\u2019', "'"))
+
+
+def missing_edge_words(expected, heard):
+    """expected: [(segment, side or None, word)], heard: [word]. The first and last words of
+    segments that the transcript of the master does not have at that place."""
+    import difflib
+    parts = lambda w: [p for p in map(norm_word, re.split(r'[-\u2013\s]+', w)) if p]      # noqa: E731
+    want = [(n, p) for n, (_k, _s, w) in enumerate(expected) for p in parts(w)]        # 2018-19 = 2018 19
+    got = [p for w in heard for p in parts(w)]
+    lost = set(range(len(want)))
+    for i, _j, n in difflib.SequenceMatcher(None, [p for _n, p in want], got, autojunk=False).get_matching_blocks():
+        lost -= set(range(i, i + n))
+    lost = {want[i][0] for i in lost}
+    return [e for n, e in enumerate(expected) if e[1] and n in lost]
+
+
+def heard_words(media, work, model):
+    j = transcribe(media, work, model)
+    return [w[2] for w in load_words(j)] if j else []
+
+
+def cuts_sound(plan, s, side):
+    """True when this segment's edge sits inside a sound: the dip is 2 or more frames further out."""
+    cc, fps = cut_check(), plan['fps']
+    src = plan['clips'][s['clip']].get('audio') or plan['clips'][s['clip']]['path']
+    level = cc.loudness(cc.decode(src))
+    for name, key, sign in (('first', 'src_in', -1), ('last', 'src_out', 1)):
+        if name in side and abs(cc.word_gap(level, s[key] / fps, sign) * fps - s[key]) >= 2:
+            return True
+    return False
+
+
+def check_words(video, plan, work):
+    """Read the finished master back: the first and last word of every segment must be audible in it.
+    A miss is checked again on that segment alone with the large model. That model can guess a whole
+    word from half of one, so when the two disagree the sound at the cut decides. No waiver."""
+    fps, work = plan['fps'], Path(work)
+    segs, expected = {}, []
+    for s in plan['spine']:
+        path = plan['clips'][s['clip']].get('words') or find_words(plan['clips'][s['clip']]['path'], work)
+        if not path:
+            continue
+        a, b = s['src_in'] / fps, s['src_out'] / fps
+        ws = [w[2] for w in load_words(path) if a <= (w[0] + w[1]) / 2 < b and norm_word(w[2])]
+        if not ws:
+            continue
+        segs[s['k']] = (s, ws)
+        expected += [(s['k'], ('first and last' if len(ws) == 1 else 'first' if n == 0 else
+                               'last' if n == len(ws) - 1 else None), w) for n, w in enumerate(ws)]
+    if not expected:
+        return {'status': 'na', 'detail': 'no word transcript for the spine'}
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            miss = missing_edge_words(expected, heard_words(video, td, 'large-v3-turbo'))
+            confirmed = []
+            for k in dict.fromkeys(m[0] for m in miss):
+                s, ws = segs[k]
+                wav = Path(td) / f'seg-{len(confirmed)}-{norm_word(k)}.wav'
+                run(['ffmpeg', '-y', '-v', 'error', '-ss', f"{s['rec_in'] / fps:.4f}", '-t',
+                     f"{(s['rec_out'] - s['rec_in']) / fps:.4f}", '-i', video, '-vn', '-ac', '1', wav])
+                try:
+                    again = missing_edge_words([e for e in expected if e[0] == k], heard_words(wav, td, 'large-v3'))
+                except subprocess.CalledProcessError:
+                    again = miss                # no second opinion: the first one stands
+                confirmed += [m for m in miss if m[0] == k      # numbers are written many ways: sound only
+                              and (cuts_sound(plan, s, m[1]) or (m in again and not re.search(r'\d', m[2])))]
+    except (subprocess.CalledProcessError, OSError) as e:
+        why = (getattr(e, 'stderr', None) or str(e)).strip()[-160:]
+        return {'status': 'warn', 'measured': None,
+                'detail': f'could not transcribe the master, so listen to every cut: {why}'}
+    if confirmed:
+        return {'status': 'fail', 'measured': len(confirmed), 'detail': 'cut-off words: ' + '; '.join(
+            f'{k} {side} word "{w}"' for k, side, w in confirmed)}
+    if miss:
+        return {'status': 'warn', 'measured': 0, 'detail': 'one transcript missed, so listen: ' + '; '.join(
+            f'{k} {side} word "{w}"' for k, side, w in miss)}
+    return {'status': 'pass', 'measured': 0}
+
+
 def qa_run(video, edit_path, ass, style_path, plan=None, edit=None):
     video = Path(video).resolve()
     edit = edit or load_json(edit_path)
@@ -2021,6 +2138,7 @@ def qa_run(video, edit_path, ass, style_path, plan=None, edit=None):
     for cid, c in checks.items():
         if cid not in out and c['status'] in ('fail', 'warn'):
             out[cid] = {'status': c['status'], 'measured': short(c.get('measured')), 'detail': c.get('detail')}
+    out['words.complete'] = check_words(video, plan, edit_path if Path(edit_path).is_dir() else Path(edit_path).parent)
     sheet = qa_sheet(video, plan, ass, style, sheet_path)
     cs, cm = sheet['cover']
     if plan['cover_text'] and style.get('cover'):

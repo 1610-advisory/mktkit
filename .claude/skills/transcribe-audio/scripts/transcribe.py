@@ -42,10 +42,10 @@ from pathlib import Path
 MODEL_ALIASES = {
     "tiny": "mlx-community/whisper-tiny",
     "base": "mlx-community/whisper-base",
-    "small": "mlx-community/whisper-small",
-    "medium": "mlx-community/whisper-medium",
-    "large": "mlx-community/whisper-large-v3",
-    "large-v3": "mlx-community/whisper-large-v3",
+    "small": "mlx-community/whisper-small-mlx",
+    "medium": "mlx-community/whisper-medium-mlx",
+    "large": "mlx-community/whisper-large-v3-mlx",
+    "large-v3": "mlx-community/whisper-large-v3-mlx",
     "large-v3-turbo": "mlx-community/whisper-large-v3-turbo",
     "turbo": "mlx-community/whisper-large-v3-turbo",
 }
