@@ -37,7 +37,7 @@ HP_HZ = 2500
 RISE = 8.0          # dB over the dip that means the next word has started
 NEAR = 3.0          # dB: close enough to the bottom of the dip
 STILL = 8.0         # dB over the noise floor: already quiet, no need to go further
-BURST = 10          # windows: the longest puff that ends a word (a released t, k or p)
+BURST = 15          # windows: the longest puff that ends a word (a released t, k or p, a final s)
 
 
 def load(path):
@@ -157,7 +157,7 @@ def reach(level, t, side, max_move=0.40):
     start, low, d = 0, None, 0
     while d < len(seen):
         if low is not None and seen[d] > low + RISE:
-            # A short puff with quiet after it is the release of a final t, k or p: still this word.
+            # A short puff with quiet after it is a final s or a released t, k or p: still this word.
             # The first sound of the next word has that word right behind it.
             calm = max(low + NEAR, STILL)
             back = next((j for j in range(d, min(d + BURST, len(seen) - HOLD))

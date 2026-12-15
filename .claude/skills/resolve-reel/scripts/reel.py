@@ -2023,14 +2023,26 @@ def missing_edge_words(expected, heard):
 
 def heard_words(media, work, model):
     j = transcribe(media, work, model)
-    return [w[2] for w in load_words(j)] if j else []
+    if not j:
+        raise OSError('the transcriber heard no words at all')
+    return [w[2] for w in load_words(j)]
+
+
+def close_spelling(word, heard):
+    """okay / OK, gonna / going: the word is there, written another way."""
+    import difflib
+    w = norm_word(word)
+    return any(difflib.SequenceMatcher(None, w, norm_word(h)).ratio() >= 0.6 for h in heard)
 
 
 def cuts_sound(plan, s, side):
     """True when this segment's edge sits inside a sound: the dip is 2 or more frames further out."""
     cc, fps = cut_check(), plan['fps']
     src = plan['clips'][s['clip']].get('audio') or plan['clips'][s['clip']]['path']
-    level = cc.loudness(cc.decode(src))
+    levels = plan.setdefault('_levels', {})         # one decode per source
+    if src not in levels:
+        levels[src] = cc.loudness(cc.decode(src))
+    level = levels[src]
     for name, key, sign in (('first', 'src_in', -1), ('last', 'src_out', 1)):
         if name in side and abs(cc.word_gap(level, s[key] / fps, sign) * fps - s[key]) >= 2:
             return True
@@ -2042,13 +2054,19 @@ def check_words(video, plan, work):
     A miss is checked again on that segment alone with the large model. That model can guess a whole
     word from half of one, so when the two disagree the sound at the cut decides. No waiver."""
     fps, work = plan['fps'], Path(work)
-    segs, expected = {}, []
+    segs, expected, halves = {}, [], []
     for s in plan['spine']:
         path = plan['clips'][s['clip']].get('words') or find_words(plan['clips'][s['clip']]['path'], work)
         if not path:
             continue
         a, b = s['src_in'] / fps, s['src_out'] / fps
-        ws = [w[2] for w in load_words(path) if a <= (w[0] + w[1]) / 2 < b and norm_word(w[2])]
+        near = [w for w in load_words(path) if w[1] > a and w[0] < b and norm_word(w[2])]
+        ws = [w[2] for w in near if a <= (w[0] + w[1]) / 2 < b]
+        # a word with under half of it kept is not in ws: a leftover when the cut is inside its sound
+        for w in near:
+            mid, kept = (w[0] + w[1]) / 2, min(w[1], b) - max(w[0], a)
+            if kept > 0.08 and not a <= mid < b:
+                halves.append((s, 'first' if mid < a else 'last', w[2]))
         if not ws:
             continue
         segs[s['k']] = (s, ws)
@@ -2059,19 +2077,21 @@ def check_words(video, plan, work):
     try:
         with tempfile.TemporaryDirectory() as td:
             miss = missing_edge_words(expected, heard_words(video, td, 'large-v3-turbo'))
-            confirmed = []
+            confirmed = [(s['k'], side, w) for s, side, w in halves if cuts_sound(plan, s, side)]
             for k in dict.fromkeys(m[0] for m in miss):
                 s, ws = segs[k]
                 wav = Path(td) / f'seg-{len(confirmed)}-{norm_word(k)}.wav'
                 run(['ffmpeg', '-y', '-v', 'error', '-ss', f"{s['rec_in'] / fps:.4f}", '-t',
                      f"{(s['rec_out'] - s['rec_in']) / fps:.4f}", '-i', video, '-vn', '-ac', '1', wav])
                 try:
-                    again = missing_edge_words([e for e in expected if e[0] == k], heard_words(wav, td, 'large-v3'))
-                except subprocess.CalledProcessError:
+                    heard = heard_words(wav, td, 'large-v3')
+                    again = [m for m in missing_edge_words([e for e in expected if e[0] == k], heard)
+                             if not close_spelling(m[2], heard)]
+                except (subprocess.CalledProcessError, OSError):
                     again = miss                # no second opinion: the first one stands
                 confirmed += [m for m in miss if m[0] == k      # numbers are written many ways: sound only
                               and (cuts_sound(plan, s, m[1]) or (m in again and not re.search(r'\d', m[2])))]
-    except (subprocess.CalledProcessError, OSError) as e:
+    except (subprocess.CalledProcessError, OSError, IndexError, ValueError) as e:     # no or near-empty audio
         why = (getattr(e, 'stderr', None) or str(e)).strip()[-160:]
         return {'status': 'warn', 'measured': None,
                 'detail': f'could not transcribe the master, so listen to every cut: {why}'}

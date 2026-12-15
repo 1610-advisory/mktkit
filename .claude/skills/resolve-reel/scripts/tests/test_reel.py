@@ -281,6 +281,13 @@ def test_word_gap_keeps_a_final_released_t(tmp_path):
     assert 2.11 <= gap(w, 1.95, 1) <= 2.16
 
 
+def test_word_gap_keeps_a_final_s(tmp_path):
+    # "years": the vowel fades by 2.04, then a 130 ms s, then quiet
+    w = tone_word(tmp_path / 'years.wav', [(1.0, 2.0, 0.8, 0.8), (2.0, 2.04, 0.8, 0.03), (2.04, 2.07, 0.03, 0.03),
+                                           (2.07, 2.20, 0.1, 0.1)])
+    assert 2.19 <= gap(w, 2.04, 1) <= 2.25
+
+
 def test_the_first_sound_of_the_next_word_is_not_a_final_t(tmp_path):
     # "time. So": a 60 ms s at 2.10, a 20 ms dip, then the vowel
     w = tone_word(tmp_path / 'so.wav', [(1.0, 2.0, 0.8, 0.8), (2.10, 2.16, 0.2, 0.2), (2.18, 2.8, 0.8, 0.8)])
@@ -308,6 +315,27 @@ def test_a_waived_edge_still_moves_off_the_word(media, tmp_path):
     assert any(m.startswith('K1 out 8.91->') for m in g['moved']), g['moved']
     assert plan['spine'][1]['src_out'] / plan['fps'] >= 9.0
     assert not any(m.startswith('H in') for m in g['moved'])          # 4.0 s is quiet already
+
+
+def test_words_check_edge_cases(media, tmp_path, monkeypatch):
+    style = json.loads(media['style'].read_text())
+    video = make_clip(tmp_path / 'master.mp4', 13.0)
+
+    def heard(plan):
+        return ' '.join(w[2] for s in plan['spine'] for w in reel.load_words(str(media['words']))
+                        if s['src_in'] <= (w[0] + w[1]) / 2 * plan['fps'] < s['src_out'])
+    doc = edit_doc(media)
+    plan = reel.normalize(doc, tmp_path / 'edit.json', style)
+    whole = heard(plan)
+    monkeypatch.setenv('FAKE_HEARD', '')                              # nothing heard is no proof of a cut
+    assert reel.check_words(video, plan, tmp_path)['status'] == 'warn'
+    monkeypatch.setenv('FAKE_HEARD', whole.replace('juliet.', 'juliette'))   # another spelling
+    assert reel.check_words(video, plan, tmp_path)['status'] == 'warn'
+    doc['spine'][1]['out_s'] = 8.75                                   # under half of "juliet" (8.6-8.98) kept
+    cut = reel.normalize(doc, tmp_path / 'edit.json', style)
+    monkeypatch.setenv('FAKE_HEARD', heard(cut))
+    c = reel.check_words(video, cut, tmp_path)
+    assert c['status'] == 'fail' and 'juliet' in c['detail']
 
 
 def test_a_hand_set_cdl_is_not_a_passthrough():
