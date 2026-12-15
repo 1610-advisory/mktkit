@@ -88,6 +88,9 @@ for ws, we, tok in words:
         if b - TAIL / fps <= ws < b:
             ws = None                   # word that starts in the last frames: not heard
             break
+        if a <= ws < b <= (ws + we) / 2 and not any(abs(c - b) <= 2 / fps for c, _d in ranges):
+            ws = None                   # most of it is after the cut (a held tail reaches into it)
+            break
     if ws is not None:
         edge.append((ws, we, tok))
 

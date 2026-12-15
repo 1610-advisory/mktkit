@@ -76,7 +76,7 @@ python3 scripts/reel.py qa    --video FINAL.mp4 --edit DIR/edit.json --style ree
 
 0. **New look?** Export DWG/DI stills from two or three real shots (two jobs if you can), write a `grade.json`, run `review_looks.py … --style <reel-style.json>`, put the HTML + JPEG where the owner reviews on a phone. They pick a number; write it to the business's `look.json` and generate the LUT. Never commit a look without that review.
 1. **Read** the brief and the word JSON. Contact-sheet the source.
-2. **Cut points** from word times into a cut plan (`resources/cut.example.json`): open on the hook, spine, cutaways, `framing` per segment. Gate: `scripts/cut_check.py edges cut.json --fix`, then `scripts/cut_check.py aroll cut.json`; both must exit 0 (every word complete, A-roll ≥ 3 s, every join hidden). A wordless montage cuts straight: no zoom or push-in on its clips.
+2. **Cut points** from word times into a cut plan (`resources/cut.example.json`): open on the hook, spine, cutaways, `framing` per segment. Gate: `scripts/cut_check.py edges cut.json --fix`, then `scripts/cut_check.py aroll cut.json`; both must exit 0 (every word complete; the transcript's word end comes too early, so cut on the sound, and never waive edges in bulk, A-roll ≥ 3 s, every join hidden). A wordless montage cuts straight: no zoom or push-in on its clips.
 3. **Build** (`run_script_unsafe`, `exec` resolve_ops): `new_project`, import, `set_clip_input(…, grade.camera_input)`, `build_timeline` (spine V1/A1, punches V2). Check one still for rotation / side bars.
 4. **Stills** `export_di_stills` (one per shot; two if the light changes inside a clip).
 5. **Solve** `grade_solve.py grade.json --style <reel-style.json>`; preview; faces should read the target ±1.5 IRE.
