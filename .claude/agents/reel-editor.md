@@ -1,6 +1,6 @@
 ---
 name: reel-editor
-description: Cuts one vertical reel end to end with the resolve-reel tools. Give it one content note (or brief), the footage paths, the business repo, a work folder and a version number. It reads one prep packet, writes the cut plan, runs the gates and the Resolve build, and returns the delivered file with a short report. Use for any "edit this reel", "build vN", or batch reel job; one agent per reel.
+description: Cuts one vertical reel end to end with the resolve-reel tools. Give it one content note (or brief), the footage paths, the business repo, a work folder and a version number. It reads one prep packet, writes the cut plan, runs the gates and the Resolve build, and returns the delivered file with a short report. Use for one "build vN" of one reel; one agent per reel. For content notes to checked cuts, or a batch, use edit-agent, which runs this one.
 tools: Bash, Read, Write, Edit, Glob, Grep, Skill
 model: sonnet
 ---

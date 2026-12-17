@@ -68,7 +68,7 @@ When the task is planning this week's content / "weekly brief" / "generate week"
 
 Two-week execution plan (10–14 pieces, shoot list): follow the playbook skip; do not write a biweekly playbook here.
 
-Any "cut / edit this video": read `references/edit-craft.md` (house rules; file every reviewer note: craft → toolkit, taste → this repo), then choose `resolve-reel` or `cut-video` with `references/edit-route.md` (business preference first, then hard limits, then task signals; ask once only when unclear). `cut-video`, `resolve-reel`, `film-board`, and other mkt verbs are unchanged. Pack first, then that skill. `resolve-reel` also reads the client's `resources/reel-style.json` (`resolve.grade` block) and look profile.
+Finished cuts from content notes, one or a batch: delegate to the `edit-agent` agent (brief = its Input table). To cut in this session instead, for any "cut / edit this video": read `references/edit-craft.md` (house rules; file every reviewer note: craft → toolkit, taste → this repo), then choose `resolve-reel` or `cut-video` with `references/edit-route.md` (business preference first, then hard limits, then task signals; ask once only when unclear). `cut-video`, `resolve-reel`, `film-board`, and other mkt verbs are unchanged. Pack first, then that skill. `resolve-reel` also reads the client's `resources/reel-style.json` (`resolve.grade` block) and look profile.
 
 ## SEO engineer (seo-kit)
 
