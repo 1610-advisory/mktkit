@@ -111,6 +111,7 @@ When a user asks you to do something, match their request to the right workflow.
 | "edit / cut this video" (tool not named) | Pick the Resolve or ffmpeg route, recommend with a reason | `references/edit-route.md` → `resolve-reel` or `cut-video` |
 | "cut this reel" / "cut the next N" | Talking reel from brief + transcript | `/cut-video` (a queue points to ffmpeg; see `references/edit-route.md`) |
 | "cut it in Resolve" / "I want a project I can edit" | Reel or montage built in DaVinci Resolve | `resolve-reel` skill |
+| "edit these notes" / "cut this batch" | Notes + footage to finished, checked cuts (one business per run) | `edit-agent` agent |
 | "QA this reel" | Machine QA on a vertical short | `reel-qa` skill |
 | "check these takes" / "which take is best" / after organize-shoot | Score raw talking takes, name the best take and the cut window | `take-check` skill |
 | "find B-roll for this line" | Index/search library stills and clips | `reel-broll` skill |
@@ -236,6 +237,9 @@ Cut a talking reel from an editor brief + word-level transcript. Skill: `cut-vid
 
 #### `mkt-kit`
 Session loader: read the knowledge pack, ask and log what's missing.
+
+#### `edit-agent` (agent)
+Takes content notes + footage paths, picks the route, runs an editor agent and a separate checker per piece, adds a cold-viewer check, and submits to the review page. Never approves, posts or schedules. Input and report: `.claude/agents/edit-agent.md`.
 
 #### `reel-qa` / `reel-broll` / `reel-bench` / `reel-regress`
 QA gate, B-roll index/search, harness bake-off, engine fixture re-render.
