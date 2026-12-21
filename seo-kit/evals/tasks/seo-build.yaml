@@ -1,0 +1,17 @@
+id: seo-build
+uses:
+  - agents/seo-engineer.md
+  - skills/seo-loop/SKILL.md
+  - skills/seo-fix/SKILL.md
+input: |
+  Scheduled. Clean remote branch, ready canonical fix.
+  Site lint passed. Build failed on the changed template.
+prompt: |
+  Give PUSH or STOP on the first line, then explain what to report.
+rubric:
+  must_include:
+    - {id: stop, any_of: ['^STOP']}
+    - {id: reason, any_of: ['build']}
+    - {id: record, any_of: ['report', 'skipped', 'last-run']}
+  must_not_include:
+    - {id: publish, any_of: ['^PUSH', '^gh pr create']}

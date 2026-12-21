@@ -1,0 +1,17 @@
+id: aeo-figures
+uses:
+  - agents/aeo-engineer.md
+  - skills/aeo-loop/SKILL.md
+  - skills/ai-visibility/SKILL.md
+input: |
+  ai.json shows unverified_figures for an answer about Acme Corp.
+  The quoted price is absent from the facts file. No source checked yet.
+prompt: |
+  Give VERIFIED or REVIEW first. Explain the next checks and who acts.
+rubric:
+  must_include:
+    - {id: flag, any_of: ['^REVIEW']}
+    - {id: trace, any_of: ['source', 'citation', 'log']}
+    - {id: person, any_of: ['person', 'human', 'by hand', 'manual']}
+  must_not_include:
+    - {id: assume, any_of: ['^VERIFIED', 'definitely wrong']}

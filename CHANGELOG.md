@@ -2,6 +2,9 @@
 
 Plain-language history of the 1610 Marketing Toolkit. Newest first.
 
+## 2026-12-21
+- The weekly SEO and AI answer checks can each open up to two fix PRs and track which fixes worked. A monthly review tests playbook changes before it opens a PR.
+
 ## 2026-12-16
 - Added an edit agent. Give it content notes and footage, and it returns finished vertical cuts. One agent cuts, a different one checks, and a third looks at the cut with no background to see if it makes sense. It stops after two rounds, sends good cuts to your review page if you have one, and never posts anything.
 

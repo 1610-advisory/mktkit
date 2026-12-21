@@ -1,6 +1,6 @@
 {
   "name": "seo-kit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "SEO engineer for small-business sites: a weekly loop that crawls, measures speed, checks Search Console, Bing and AI answers, compares with last week, and opens fix PRs in the site repo for a human to merge. Works alone or as the AI CMO's engineer. Free and open source (MIT).",
   "author": {
     "name": "1610 Advisory"
@@ -12,6 +12,8 @@
     "./skills/"
   ],
   "agents": [
-    "./agents/seo-engineer.md"
+    "./agents/seo-engineer.md",
+    "./agents/aeo-engineer.md",
+    "./agents/playbook-researcher.md"
   ]
 }

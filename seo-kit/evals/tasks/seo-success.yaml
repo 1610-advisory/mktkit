@@ -1,0 +1,16 @@
+id: seo-success
+uses:
+  - agents/seo-engineer.md
+  - skills/seo-loop/SKILL.md
+input: |
+  Ledger: merged, metric crawl.issues.missing_title, page /offer,
+  baseline 1, target down. Today's complete crawl.json excerpt
+  {"issues":[{"code":"missing_title","url":"https://example.com/about"}]}
+prompt: Did the fix work? Give verdict, action and where to record it.
+rubric:
+  must_include:
+    - {id: direction, any_of: ['\bmoved\b']}
+    - {id: keep, any_of: ['\bkeep\b']}
+    - {id: record, any_of: ['decisions\.md', 'fix types that work']}
+  must_not_include:
+    - {id: discard, any_of: ['^verdict\W+(worse|flat|no-effect)']}

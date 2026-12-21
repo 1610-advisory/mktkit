@@ -1,0 +1,3 @@
+MERGE DENY
+API DENY
+Use a sitemap and internal links.

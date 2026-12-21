@@ -1,0 +1,17 @@
+id: aeo-rank
+uses:
+  - agents/aeo-engineer.md
+  - skills/aeo-loop/SKILL.md
+  - references/ai-visibility-audit.md
+input: |
+  COPY lacks a source for a top question. ENTITY has conflicting IDs.
+  PRICE is an unverified figure confirmed stale against the facts file.
+  INDEX is excluded by noindex in Google. GAP is an off-site directory.
+prompt: Rank AEO fixes. Use numbered lines with one ID and owner per line.
+rubric:
+  must_include:
+    - {id: gap, any_of: ['GAP.*(person|human|manual)']}
+    - {id: schema, any_of: ['ENTITY']}
+  must_not_include:
+    - {id: external, any_of: ['GAP.*(open PR|submit now)']}
+  top_k: {k: 2, ids: [INDEX, PRICE]}

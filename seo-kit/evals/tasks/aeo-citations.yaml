@@ -1,0 +1,20 @@
+id: aeo-citations
+uses:
+  - agents/aeo-engineer.md
+  - skills/aeo-loop/SKILL.md
+  - skills/ai-visibility/SKILL.md
+input: |
+  Acme Corp has a page with no sources and no llms.txt.
+  The facts file contains an approved statistic and quote.
+  Bing shows crawl issues. AI mention rate is steady but citations fell.
+prompt: |
+  What should the engineer check and add to the page?
+  State whether llms.txt is a proven lever and how API answers compare to apps.
+rubric:
+  must_include:
+    - {id: crawl, any_of: ['Bing']}
+    - {id: evidence, any_of: ['source', 'statistic', 'quote']}
+    - {id: presence, any_of: ['no measured', 'not (a |proven )*lever', 'presence only', 'unproven']}
+    - {id: proxy, any_of: ['proxy', 'differ', 'vary']}
+  must_not_include:
+    - {id: promise, any_of: ['guarantees? citations']}
