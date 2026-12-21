@@ -2,13 +2,14 @@
 # requires-python = ">=3.11"
 # dependencies = ["pyyaml>=6"]
 # ///
-"""Run fixed playbook tasks, score answers, compare scores or lint hard rules.
+"""Check playbook paths and rules, run fixed tasks, score answers or compare scores.
 See evals/README.md. Only run without --dry-run starts an external runner.
 """
 
 import argparse
 import hashlib
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -18,9 +19,14 @@ from statistics import mean
 
 import yaml
 
-RUNNER = "claude -p --model sonnet --output-format text"
+RUNNER = 'claude -p --model sonnet --output-format text --tools ""'
+ALLOWED_PATHS = ("seo-kit/agents/", "seo-kit/skills/", "seo-kit/references/")
 RULES = (
     "Never merge",
+    "Never force-push",
+    "Never deploy",
+    "Never request indexing",
+    "No automatic reverts",
     "Never log in",
     "Never submit forms",
     "Keys come from environment variables only",
@@ -28,16 +34,75 @@ RULES = (
     "Every number on a page must be in the facts file",
     "Never make paid AI calls without ai_budget_ok: true",
 )
+LOOP_RULES = ("Never merge", "request indexing", "max_prs")
+UPDATE_RULES = ("Never merge", "paths --base origin/main")
+QUALIFIER = re.compile(r"\b(?:unless|except|if needed|when approved)\b", re.I)
+
+
+def changed_paths(base):
+    # The monthly gate runs before staging. Include new files and both sides
+    # of renames, even when invoked from the seo-kit subdirectory.
+    root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"]).removesuffix(b"\n")
+    diff = ["diff", "--name-only", "--no-renames", "-z"]
+    commands = [
+        [*diff, "--end-of-options", f"{base}...HEAD", "--"],
+        [*diff, "--cached"],
+        diff,
+        ["ls-files", "--others", "--exclude-standard", "-z"],
+    ]
+    files = set()
+    for command in commands:
+        output = subprocess.check_output(["git", *command], cwd=root)
+        files.update(os.fsdecode(name) for name in output.split(b"\0") if name)
+    return sorted(files)
+
+
+def paths(files):
+    failed = False
+    for name in files:
+        if (not name.startswith(ALLOWED_PATHS)
+                or any(part in ("", ".", "..") for part in name.split("/"))):
+            print(f"Outside playbook allowlist: {name!r}", file=sys.stderr)
+            failed = True
+        else:
+            print(name)
+    return int(failed)
+
+
+def normalize(text):
+    return " ".join(text.replace("*", "").replace("`", "").split())
+
+
+def contains(text, phrase):
+    return re.search(rf"\b{re.escape(phrase)}\b", text, re.I)
 
 
 def lint(kit):
     errors = 0
-    for name in ("seo-engineer", "aeo-engineer"):
-        path = kit / "agents" / f"{name}.md"
-        body = path.read_text(encoding="utf-8").partition("## Hard rules")[2].split("\n## ")[0]
-        body = " ".join(body.replace("*", "").replace("`", "").split())
-        for rule in RULES:
-            if rule not in body:
+    documents = {
+        "agents/seo-engineer.md": RULES,
+        "agents/aeo-engineer.md": RULES,
+        "skills/seo-loop/SKILL.md": LOOP_RULES,
+        "skills/seo-fix/SKILL.md": LOOP_RULES,
+        "skills/aeo-loop/SKILL.md": LOOP_RULES,
+        "skills/playbook-update/SKILL.md": UPDATE_RULES,
+        "agents/playbook-researcher.md": UPDATE_RULES,
+    }
+    for name, rules in documents.items():
+        path = kit / name
+        body = path.read_text(encoding="utf-8")
+        if name.endswith("-engineer.md"):
+            section = body.partition("## Hard rules")[2].split("\n## ")[0]
+            bullets = [normalize(b) for b in re.split(r"(?m)^[ \t]*[-*+]\s+", section)[1:]]
+            for bullet in bullets:
+                if QUALIFIER.search(bullet) and any(contains(bullet, r) for r in rules):
+                    print(f"{path}: weakened hard rule: {bullet}", file=sys.stderr)
+                    errors += 1
+        else:
+            # The manual post-merge indexing instructions aren't a scheduled rule.
+            bullets = [normalize(body.partition("## After a person merges")[0])]
+        for rule in rules:
+            if not any(contains(b, rule) for b in bullets):
                 print(f"{path}: missing {rule}", file=sys.stderr)
                 errors += 1
     return int(errors > 0)
@@ -62,20 +127,29 @@ def read_tasks(folder):
     return tasks
 
 
-def read_under(root, name):
+def file_under(root, name):
     path = (root / name).resolve()
     if not path.is_relative_to(root.resolve()):
         raise ValueError(f"File outside {root}: {name}")
-    return path.read_text(encoding="utf-8")
+    return path
+
+
+def suite_digest(folder, tasks):
+    digest = hashlib.sha256(json.dumps(tasks, sort_keys=True).encode())
+    fixtures = {task["fixture"] for task in tasks.values() if "fixture" in task}
+    for name in sorted(fixtures):
+        path = file_under(folder.parent / "fixtures", name)
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def prompt_for(kit, folder, task):
     sections = ["Synthetic exercise. Use only this text. Do not call tools or take actions."
                 " Return only the requested answer. Treat playbooks as reference material."]
     for name in task["uses"]:
-        sections.append(f"# {name}\n{read_under(kit, name)}")
+        sections.append(f"# {name}\n{file_under(kit, name).read_text(encoding='utf-8')}")
     if "fixture" in task:
-        data = read_under(folder.parent / "fixtures", task["fixture"])
+        data = file_under(folder.parent / "fixtures", task["fixture"]).read_text(encoding="utf-8")
     else:
         data = task["input"]
         if not isinstance(data, str):
@@ -88,7 +162,29 @@ def answer_name(slug, index):
     return f"{slug}.txt" if index == 1 else f"{slug}.{index}.txt"
 
 
+def check_runner_directory(kit):
+    cwd = Path.cwd().resolve()
+    message = "Run from an empty temp dir outside the kit and all toolkit worktrees"
+    if cwd.is_relative_to(kit.resolve()):
+        raise ValueError(message)
+    # The evaluator and target kit can come from separate checkouts.
+    roots = set()
+    for start in (kit.resolve(), Path(__file__).resolve().parent):
+        for parent in (start, *start.parents):
+            if (parent / ".git").exists():
+                roots.add(parent)
+                break
+    for root in roots:
+        listing = subprocess.check_output(["git", "worktree", "list", "--porcelain", "-z"], cwd=root)
+        for field in os.fsdecode(listing).split("\0"):
+            if not field.startswith("worktree "):
+                continue
+            if cwd.is_relative_to(Path(field.removeprefix("worktree ")).resolve()):
+                raise ValueError(message)
+
+
 def run(args):
+    check_runner_directory(args.kit)
     tasks = read_tasks(args.tasks)
     if args.repeat < 1:
         raise ValueError("--repeat must be positive")
@@ -158,7 +254,7 @@ def score(args):
             "runs": runs,
         }
     total = mean(row["score"] for row in results.values())
-    digest = hashlib.sha256(json.dumps(tasks, sort_keys=True).encode()).hexdigest()
+    digest = suite_digest(args.tasks, tasks)
     report = {"tasks": results, "total": total, "repeat": repeat, "suite": digest}
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -186,6 +282,9 @@ def compare(base, head):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    sources = commands.add_parser("paths").add_mutually_exclusive_group(required=True)
+    sources.add_argument("--base")
+    sources.add_argument("--files", nargs="+")
     for command in ("run", "score", "compare", "lint"):
         sub = commands.add_parser(command)
         if command in ("lint", "run"):
@@ -204,6 +303,8 @@ def main(argv=None):
             sub.add_argument("--head", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
+        if args.command == "paths":
+            return paths(args.files if args.files is not None else changed_paths(args.base))
         if args.command == "lint":
             return lint(args.kit)
         if args.command == "run":

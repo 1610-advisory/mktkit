@@ -8,6 +8,8 @@ import fix_ledger as ledger
 
 @pytest.mark.parametrize("key, page, expected", [
     ("crawl.issues_total", None, 2),
+    ("crawl.issues_total", "/missing/", 1),
+    ("crawl.issues_total", "/about", 0),
     ("crawl.issues.title_too_long", "/", 1),
     ("crawl.issues.broken_internal_link", "/missing/", 1),
     ("crawl.issues.broken_internal_link", "/about", 0),
@@ -27,6 +29,53 @@ import fix_ledger as ledger
 def test_snapshot(key, page, expected):
     data = ledger.load_snapshot(Path(__file__).parent / "fixtures" / "curr")
     assert ledger.metric_value(data, key, page) == expected
+
+
+def test_crawl_without_url():
+    data = {"crawl.json": {"issues": [
+        {"code": "missing_title"}, {"code": "missing_title", "url": None},
+        {"code": "missing_title", "url": "https://example.com/"},
+    ]}}
+    for key in ("crawl.issues_total", "crawl.issues.missing_title"):
+        assert ledger.metric_value(data, key) == 3
+        assert ledger.metric_value(data, key, "/") == 1
+
+
+def add_metric(path, key, *args):
+    return ledger.main(["add", "--ledger", str(path), "--id", "example", "--kind", "seo",
+                        "--pr", "https://example.com/pr", "--metric", key,
+                        "--target", "up", "--baseline", "100", *args])
+
+
+@pytest.mark.parametrize("key", [
+    "unknown", "crawl.issues.unknown", "crawl.issues_total.extra", "gsc.unknown",
+    "gsc.page..impressions", "gsc.page./offer.clicks", "lighthouse..performance",
+    "lighthouse./.unknown", "ai..mention_rate", "ai.openai.calls",
+])
+def test_add_rejects_unknown_metric_without_snapshot(tmp_path, key):
+    path = tmp_path / "ledger"
+    assert add_metric(path, key) == 1
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("key", [
+    "lighthouse./a.b.performance", "ai.openrouter:vendor/a.b.mention_rate",
+    "gsc.page./a.b.impressions", "ai.citation_rate", "crawl.issues.missing_title",
+])
+def test_add_accepts_valid_syntax_without_snapshot(tmp_path, key):
+    assert add_metric(tmp_path / "ledger", key) == 0
+
+
+def test_add_requires_numeric_snapshot_value(tmp_path):
+    path = tmp_path / "ledger"
+    snapshot = ["--snapshot", str(tmp_path)]
+    (tmp_path / "gsc.json").write_text('{"summary":{"clicks":"12","impressions":false}}')
+    for key in ("gsc.clicks", "gsc.impressions", "gsc.indexed_count", "ai.unknown.mention_rate"):
+        assert add_metric(path, key, *snapshot) == 1
+        assert not path.exists()
+    (tmp_path / "gsc.json").write_text('{"summary":{"clicks":0}}')
+    assert add_metric(path, "gsc.clicks", *snapshot) == 0
+    assert json.loads(path.read_text())["snapshot"] == str(tmp_path)
 
 
 def test_dotted_paths_and_engine_names():
@@ -120,7 +169,7 @@ def test_events(tmp_path, capsys):
 
 @pytest.mark.parametrize("metric, expected", [
     ("gsc.clicks", "worse"),
-    ("gsc.unknown", "no-data"),
+    ("gsc.impressions", "no-data"),
 ])
 def test_retry_with_late_snapshot(tmp_path, metric, expected):
     ledger_path = tmp_path / "fixes.jsonl"

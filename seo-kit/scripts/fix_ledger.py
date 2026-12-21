@@ -9,7 +9,7 @@ Flat and no-data keep a merged fix active. Other verdicts end the check.
 
 Metric key                         Snapshot field
 crawl.issues.<code>                crawl.json issues[].code, filter url by --page
-crawl.issues_total                 length of issues
+crawl.issues_total                 count issues, filter url by --page
 lighthouse.<page>.lcp_ms           lighthouse.json results[].metrics.lcp_ms
 lighthouse.<page>.performance      results[].scores.performance (points)
 gsc.clicks / gsc.impressions        gsc.json summary.clicks / impressions
@@ -51,6 +51,19 @@ def number(value):
     return type(value) in (float, int) and math.isfinite(value)
 
 
+def valid_metric(key):
+    if key.startswith("crawl.issues."):
+        return key.removeprefix("crawl.issues.") in SEVERITY
+    if key in ("crawl.issues_total", "gsc.clicks", "gsc.impressions", "gsc.indexed_count"):
+        return True
+    # Paths and engine names can contain dots, including model versions.
+    return any(re.fullmatch(pattern, key) for pattern in (
+        r"lighthouse\./\S*\.(?:performance|lcp_ms)",
+        r"gsc\.page\./\S*\.impressions",
+        r"ai\.(?:[\w:/-]+(?:\.[\w:/-]+)*\.)?(?:mention_rate|citation_rate)",
+    ))
+
+
 def metric_value(snapshot, key, page=None):
     """Missing fields, unknown keys and unreadable measurements have no value."""
     source, _, name = key.partition(".")
@@ -62,12 +75,14 @@ def metric_value(snapshot, key, page=None):
             issues = doc["issues"]
             if not isinstance(issues, list):
                 return None
+            if page:
+                target = path_of(page)
+                issues = [row for row in issues if row.get("url") and path_of(row["url"]) == target]
             if name == "issues_total":
                 return len(issues)
             code = name.removeprefix("issues.")
             if name.startswith("issues.") and code in SEVERITY:
-                return sum(row["code"] == code and (not page or path_of(row["url"]) == path_of(page))
-                           for row in issues)
+                return sum(row.get("code") == code for row in issues)
         if source == "lighthouse":
             path, _, field = name.rpartition(".")
             group = {"performance": "scores", "lcp_ms": "metrics"}.get(field)
@@ -221,6 +236,12 @@ def main(argv=None):
                 raise ValueError("Use a new fix slug")
             if not number(args.baseline):
                 raise ValueError("Use a finite baseline")
+            if not valid_metric(args.metric):
+                raise ValueError(f"Unknown metric: {args.metric}")
+            if args.snapshot is not None:
+                value = metric_value(load_snapshot(Path(args.snapshot)), args.metric, args.page)
+                if not number(value):
+                    raise ValueError(f"No numeric snapshot value for {args.metric}")
             row = {k: v for k, v in vars(args).items()
                    if k not in ("ledger", "command") and v is not None}
             append(args.ledger, dict(row, event="proposed", date=date.today().isoformat()))

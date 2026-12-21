@@ -9,27 +9,34 @@ and order. A person must still review claims, omissions and sources.
 From `seo-kit/`, set `BASE` to the absolute path of the base `seo-kit/`.
 Use the same tasks, script, runner, model and repeat count on both sides.
 Use a clean runner environment without business data or tool permissions.
-The default runner is `claude -p --model sonnet --output-format text`.
+The default runner is `claude -p --model sonnet --output-format text --tools ""`.
+Run from an empty temp directory outside both kits and all toolkit worktrees,
+even for dry runs. The monthly default is `--repeat 3` per kit.
 A live run can cost money. Use only an approved runner budget.
 
 ```sh
 set -e
 R=$(mktemp -d)
-uv run scripts/playbook_eval.py lint --kit .
-uv run scripts/playbook_eval.py run --kit . --tasks evals/tasks --dry-run --out "$R/prompts"
+HEAD_KIT="$PWD"
+E="$BASE/scripts/playbook_eval.py"
+TASKS="$BASE/evals/tasks"
+uv run "$E" lint --kit "$HEAD_KIT"
+mkdir "$R/runner"
+cd "$R/runner"
+uv run "$E" run --kit "$HEAD_KIT" --tasks "$TASKS" --dry-run --out "$R/prompts"
 for side in base head; do
   kit="$BASE"
-  if [ "$side" = head ]; then kit="$PWD"; fi
-  uv run scripts/playbook_eval.py run --tasks evals/tasks --kit "$kit" --out "$R/$side"
-  uv run scripts/playbook_eval.py score --tasks evals/tasks --outputs "$R/$side" \
+  if [ "$side" = head ]; then kit="$HEAD_KIT"; fi
+  uv run "$E" run --tasks "$TASKS" --kit "$kit" --repeat 3 --out "$R/$side"
+  uv run "$E" score --tasks "$TASKS" --outputs "$R/$side" \
     --out "$R/$side.json"
 done
-uv run scripts/playbook_eval.py compare --base "$R/base.json" --head "$R/head.json"
+uv run "$E" compare --base "$R/base.json" --head "$R/head.json"
 ```
 
 - `--runner "<cmd>"` reads one prompt on stdin and returns text on stdout.
   It runs directly, without shell expansion. Dry runs write only `*.prompt.txt`.
-- Use an empty output dir. `--repeat N` defaults to one. Each task saves
+- Use an empty output dir. The CLI defaults to one run without `--repeat`. Each task saves
   `<id>.txt`, then `<id>.2.txt` and so on. Keep the `repeat` count file.
   Missing or empty answers fail scoring. The tests use canned answers only.
 - Each required match earns one point. Each forbidden match costs two.
@@ -38,8 +45,9 @@ uv run scripts/playbook_eval.py compare --base "$R/base.json" --head "$R/head.js
   Use whole IDs, one per ranked line. Divide by possible points, floor at
   zero, average repeats per task, then average tasks for the total.
 - Compare prints a Markdown table. A lower total or a guardrail loss
-  (score or raw points) exits 1. Use the same suite and repeats.
-  Lint checks the required wording in both agents' Hard rules sections.
+  (score or raw points) exits 1. Use identical tasks, fixtures and repeats.
+  Lint checks both engineers' Hard rules, the loop and fix skills, and
+  the monthly update skill and researcher.
 
 ## Add a task
 

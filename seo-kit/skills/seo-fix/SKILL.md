@@ -17,7 +17,8 @@ metadata:
 Input: findings from a loop report (or a person), or a page brief. Output: PRs. `<kit>` = this plugin's root. `<site>` = the site repo (config `site_repo`, or ask).
 
 Scheduled or unattended? Apply the scheduled PR rules in `seo-loop` to SEO
-and AEO. Skip with a reason instead of asking. Never request indexing.
+and AEO. Respect `loop.max_prs`. Skip with a reason instead of asking.
+Never request indexing.
 Stop after recording the PR. Skip the after-merge section.
 
 ## Before any edit
@@ -50,7 +51,7 @@ Run the site's own lint and build before you push. If either fails, stop and rep
 ## PR
 
 - Title: what changed. Body: `## Summary`, `## Changes`, `## Proof` (before numbers now, the re-check to run after deploy), `## Needs a person` (if any).
-- Push only the fix branch. Open the PR against `loop.pr_base`. Never merge. Report the PR link.
+- Push only the fix branch and never force-push. Open the PR against `loop.pr_base`. Never merge. Report the PR link.
 
 ## After a person merges and it is live
 

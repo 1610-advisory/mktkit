@@ -55,14 +55,19 @@ If nothing is supported, report that and stop without a PR.
 
 ## Gates
 
-Run in order. Stop on error. Use the same approved runner for both kits,
-from an empty working directory with no site access, tools or business data.
+Run in order. Stop on error. The required paths gate allows changes only
+under `seo-kit/agents/`, `seo-kit/skills/` and `seo-kit/references/`,
+including `seo-kit/references/changelog-sources.md`. Save the printed paths
+for the PR body. The monthly default is `--repeat 3` for each kit.
+Run both kits with the same approved runner from an empty temp directory
+outside all toolkit worktrees, with no site access, tools or business data.
 Do not make paid eval calls without scheduler budget approval.
 The business AI battery is outside this job. A dry run cannot pass the gate.
 
 ```sh
 set -e
 cd "$HEAD_KIT"
+uv run "$E" paths --base origin/main
 uv run --with pytest --with pyyaml --with httpx pytest -q scripts/tests
 uv run "$E" lint --kit "$HEAD_KIT"
 mkdir "$R/runner"
@@ -70,7 +75,7 @@ cd "$R/runner"
 for side in base head; do
   kit="$BASE"
   if [ "$side" = head ]; then kit="$HEAD_KIT"; fi
-  uv run "$E" run --kit "$kit" --tasks "$TASKS" --out "$R/$side-answers"
+  uv run "$E" run --kit "$kit" --tasks "$TASKS" --repeat 3 --out "$R/$side-answers"
   uv run "$E" score --tasks "$TASKS" --outputs "$R/$side-answers" \
     --out "$R/score-$side.json"
 done
@@ -87,9 +92,10 @@ If gates are incomplete or the budget runs out, stop without a PR.
 
 Return to the toolkit root. Review the diff and stage only the intended
 playbook files and source log. Commit on the monthly branch. Push that
-branch only. Open one PR against main. Include a short summary, each
-change with its primary link and date, the base vs head table, tests and
-lint results, and dropped edits. Never merge. Remove the detached base
+branch only. Open one PR against main. List all changed paths in the PR body.
+Include a short summary, each change with its primary link and date, the
+base vs head table, test and lint results, and dropped edits. Never merge.
+Remove the detached base
 worktree with `git worktree remove "$R/base"` if clean.
 
 On every exit, if `SEO_UPDATE_STATE` is set, replace the file at that path

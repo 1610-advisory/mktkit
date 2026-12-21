@@ -54,6 +54,7 @@ Never ask. Skip missing data with reasons. Finish even on a blocked run.
    next action. API answers can differ from the consumer apps.
 10. **PRs.** Apply "Scheduled PRs" in `seo-loop`. Use `seo-fix` for up to
     `loop.max_prs` batches. Skip open duplicates across SEO and AEO.
+    Never merge or request indexing.
     For each URL run `fix_ledger.py add` with `--kind aeo` and today's
     baseline (such as `crawl.issues.jsonld_entity_no_id` or `ai.citation_rate`).
     Add PRs and blockers to the report.

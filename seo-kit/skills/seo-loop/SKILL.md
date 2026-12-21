@@ -32,8 +32,8 @@ to write the report and completion file even if the job stops early.
    to 1000 ms and performance changes up to 5 points are noise.
 6. **Search Console.** With existing read access only, run
    `env -u GA4_OAUTH_CLIENT uv run "$K/scripts/gsc.py" all --config "$C" --out "$S/gsc.json"`.
-   Disable the interactive login fallback. Without access, skip and list
-   the grant in `needs_a_person`.
+   To keep interactive login disabled, never pass --oauth-client.
+   Without access, skip and list the grant in `needs_a_person`.
 7. **Bing.** With `BING_WEBMASTER_API_KEY`, run
    `uv run "$K/scripts/bing.py" all --config "$C" --out "$S/bing.json"`.
    Reuse today's file if present. Otherwise record missing access.
