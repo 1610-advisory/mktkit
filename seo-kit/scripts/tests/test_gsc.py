@@ -246,3 +246,10 @@ def test_interactive_login_refused_without_tty(monkeypatch):
     monkeypatch.delenv("SEO_HEADLESS", raising=False)
     monkeypatch.setattr(gsc.sys.stdin, "isatty", lambda: False, raising=False)
     assert gsc.interactive_allowed() is False
+
+
+def test_token_path_override(monkeypatch, tmp_path):
+    monkeypatch.setenv("SEO_GSC_TOKEN", str(tmp_path / "biz" / "token.json"))
+    assert gsc.token_path() == tmp_path / "biz" / "token.json"
+    monkeypatch.delenv("SEO_GSC_TOKEN")
+    assert gsc.token_path() == gsc.DEFAULT_TOKEN_PATH

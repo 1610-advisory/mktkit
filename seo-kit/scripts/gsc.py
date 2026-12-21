@@ -18,7 +18,7 @@ Usage:
     uv run gsc.py all --config tracking/seo/config.yaml --out gsc.json
 
 Authentication (tries in order):
-    1. Cached OAuth token (~/.config/google/seo-kit-token.json), refresh if expired
+    1. Cached OAuth token (SEO_GSC_TOKEN, else ~/.config/google/seo-kit-token.json), refresh if expired
     2. Service account at GOOGLE_APPLICATION_CREDENTIALS
     3. Interactive OAuth flow (opens a browser, requires --oauth-client)
 
@@ -54,7 +54,13 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-TOKEN_PATH = Path.home() / ".config" / "google" / "seo-kit-token.json"
+DEFAULT_TOKEN_PATH = Path.home() / ".config" / "google" / "seo-kit-token.json"
+
+
+def token_path() -> Path:
+    """SEO_GSC_TOKEN overrides the cached-token path, so each business can keep its own sign-in."""
+    override = os.environ.get("SEO_GSC_TOKEN", "").strip()
+    return Path(override).expanduser() if override else DEFAULT_TOKEN_PATH
 SCOPES = ["https://www.googleapis.com/auth/webmasters.readonly"]
 INSPECT_LIMIT = 200
 INSPECT_DELAY_S = 0.2
@@ -310,6 +316,7 @@ def write_token(path: Path, text: str) -> None:
 
 
 def _cached_credentials():
+    TOKEN_PATH = token_path()
     if not TOKEN_PATH.exists():
         return None
     try:
@@ -392,6 +399,7 @@ def get_credentials(oauth_client_path: str | None = None):
 
     flow = InstalledAppFlow.from_client_secrets_file(client_file, SCOPES)
     creds = flow.run_local_server(port=0)
+    TOKEN_PATH = token_path()
     write_token(TOKEN_PATH, creds.to_json())
     print(f"Token cached at {TOKEN_PATH}", file=sys.stderr)
     return creds
