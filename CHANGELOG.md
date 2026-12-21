@@ -3,6 +3,7 @@
 Plain-language history of the 1610 Marketing Toolkit. Newest first.
 
 ## 2026-12-21
+- seo-kit: the Search Console script no longer opens a browser sign-in in a scheduled run. It opens one only in a person's terminal.
 - The weekly SEO and AI answer checks can each open up to two fix PRs and track which fixes worked. A monthly review tests playbook changes before it opens a PR.
 
 ## 2026-12-16
