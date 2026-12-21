@@ -341,6 +341,16 @@ def _service_account_credentials():
     return service_account.Credentials.from_service_account_file(path, scopes=SCOPES)
 
 
+def interactive_allowed() -> bool:
+    """The browser sign-in may start only in a person's terminal, never in a scheduled run."""
+    if os.environ.get("SEO_HEADLESS", "") not in ("", "0"):
+        return False
+    try:
+        return sys.stdin.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
 def get_credentials(oauth_client_path: str | None = None):
     """Cached OAuth, then service account, then interactive flow. Never prints secrets."""
     creds = _cached_credentials()
@@ -367,6 +377,15 @@ def get_credentials(oauth_client_path: str | None = None):
         raise SystemExit(1)
     if not Path(client_file).is_file():
         print(f"Error: OAuth client file not found: {client_file}", file=sys.stderr)
+        raise SystemExit(1)
+
+    if not interactive_allowed():
+        print(
+            "Error: No cached token or service account, and this is a headless run.\n"
+            "The interactive sign-in is off when SEO_HEADLESS=1 or stdin is not a terminal.\n"
+            "A person must grant access (see the seo-loop skill).",
+            file=sys.stderr,
+        )
         raise SystemExit(1)
 
     from google_auth_oauthlib.flow import InstalledAppFlow

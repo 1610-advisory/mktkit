@@ -1,3 +1,4 @@
+import pytest
 import json
 from datetime import date
 from pathlib import Path
@@ -225,3 +226,23 @@ def test_canonical_mismatch_requires_both_and_pagination(tmp_path):
     )
     assert capped == [(0, 1000), (1000, 1000), (2000, 500)]
     assert len(limited) == 2500
+
+
+def test_interactive_login_refused_when_headless(monkeypatch, tmp_path):
+    import gsc
+
+    client = tmp_path / "client.json"
+    client.write_text("{}")
+    monkeypatch.setattr(gsc, "_cached_credentials", lambda: None)
+    monkeypatch.setattr(gsc, "_service_account_credentials", lambda: None)
+    monkeypatch.setenv("SEO_HEADLESS", "1")
+    with pytest.raises(SystemExit):
+        gsc.get_credentials(str(client))
+
+
+def test_interactive_login_refused_without_tty(monkeypatch):
+    import gsc
+
+    monkeypatch.delenv("SEO_HEADLESS", raising=False)
+    monkeypatch.setattr(gsc.sys.stdin, "isatty", lambda: False, raising=False)
+    assert gsc.interactive_allowed() is False
