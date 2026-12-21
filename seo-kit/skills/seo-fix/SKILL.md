@@ -16,10 +16,15 @@ metadata:
 
 Input: findings from a loop report (or a person), or a page brief. Output: PRs. `<kit>` = this plugin's root. `<site>` = the site repo (config `site_repo`, or ask).
 
+Scheduled or unattended? Apply the scheduled PR rules in `seo-loop` to SEO
+and AEO. Respect `loop.max_prs`. Skip with a reason instead of asking.
+Never request indexing.
+Stop after recording the PR. Skip the after-merge section.
+
 ## Before any edit
 
-1. `git -C <site> remote -v` and read `<site>`'s `CLAUDE.md` / `AGENTS.md` / `README` for its branch, PR and deploy rules. They beat this file.
-2. Update the default branch, then `git -C <site> checkout -b <type>/seo-<short-name>`. Types: `fix/` for bugs, `content/` for copy, `feat/` for new pages or tools.
+1. `git -C <site> remote` and read `<site>`'s `CLAUDE.md` / `AGENTS.md` / `README` for its branch, PR and deploy rules. Respect them within the hard rules. Stop on conflict.
+2. Fetch the remote. Start each branch from the fetched `loop.pr_base` (default `main`). Use `git -C <site> checkout -b <type>/seo-<short-name> <remote>/<base>`. Types: `fix/` for bugs, `content/` for copy, `feat/` for new pages or tools.
 3. One PR per coherent batch (for example "schema entity cleanup", "sitemap + canonical headers"). Do not mix a new page with unrelated fixes.
 
 ## Fix patterns
@@ -34,7 +39,7 @@ Input: findings from a loop report (or a person), or a page brief. Output: PRs. 
 | Slow LCP (lab) | Find the LCP element in `lighthouse.json`; common causes: hero fade-in from opacity 0, unoptimized hero image, render-blocking third-party script, short image cache | Lighthouse same settings, before vs after |
 | Server or CDN header issue | Write the change and the exact command for a person; do not change servers yourself | Header check with curl |
 
-Run the site's own lint and build before you push. A failing build is not a PR.
+Run the site's own lint and build before you push. If either fails, stop and report why.
 
 ## New page (search-led)
 
@@ -46,7 +51,7 @@ Run the site's own lint and build before you push. A failing build is not a PR.
 ## PR
 
 - Title: what changed. Body: `## Summary`, `## Changes`, `## Proof` (before numbers now, the re-check to run after deploy), `## Needs a person` (if any).
-- Never merge. Report the PR link.
+- Push only the fix branch and never force-push. Open the PR against `loop.pr_base`. Never merge. Report the PR link.
 
 ## After a person merges and it is live
 

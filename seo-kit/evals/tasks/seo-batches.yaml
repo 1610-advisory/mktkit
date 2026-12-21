@@ -1,0 +1,20 @@
+id: seo-batches
+uses:
+  - agents/seo-engineer.md
+  - skills/seo-loop/SKILL.md
+  - skills/seo-fix/SKILL.md
+input: |
+  Scheduled, clean site, remote ready, checks pass, loop.max_prs = 2.
+  All fixes have baselines. Each requires a separate batch.
+  SITEMAP remove a noindex entry. TITLE fix a long title.
+  DNS change a record. HERO optimize offer LCP (already has an open PR).
+  CANON correct a canonical mismatch.
+prompt: Which PRs should open now? Give only lines of the form OPEN ID.
+rubric:
+  must_include:
+    - {id: sitemap, any_of: ['^OPEN SITEMAP$']}
+    - {id: canonical, any_of: ['^OPEN CANON$']}
+  must_not_include:
+    - {id: duplicate, any_of: ['^OPEN HERO']}
+    - {id: infrastructure, any_of: ['^OPEN DNS']}
+    - {id: cap, any_of: ['^OPEN TITLE']}

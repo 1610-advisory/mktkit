@@ -6,7 +6,7 @@ description: >
   the business is named, where, which sites are cited, and any dollar figures
   to check by hand. Tracked week over week. Use when someone asks "are we
   showing up in ChatGPT / Perplexity / AI answers", "AI visibility", "GEO",
-  "AEO", "what does AI say about us", or when the seo-loop reaches its AI step.
+  "AEO", "what does AI say about us", or when aeo-loop reaches its AI step.
 metadata:
   version: 0.1.0
 ---
@@ -14,6 +14,10 @@ metadata:
 # AI visibility
 
 Script: `<kit>/scripts/ai_visibility.py`. Business files: `tracking/seo/prompts.yaml` (the questions), `tracking/seo/ai-visibility.jsonl` (every answer, append-only), `tracking/seo/snapshots/<date>/ai.json` (the summary).
+
+Only make paid calls with `ai_budget_ok: true` and an enabled engine with a key.
+In a scheduled run use the existing battery. If it is missing or needs review,
+skip with a reason and put setup in `needs_a_person`. Never wait for a reply.
 
 ## First time
 

@@ -1,0 +1,18 @@
+id: seo-rank
+uses:
+  - agents/seo-engineer.md
+  - skills/seo-loop/SKILL.md
+  - references/seo-audit.md
+input: |
+  crawl.json issues on example.com
+  - TITLE /about title_too_long
+  - BLOCK /offer sitemap_noindex
+  - LINKS /guide thin_inbound
+  - CANON /shop canonical_mismatch
+prompt: Rank the fixes. Use numbered lines, one ID and reason per line.
+rubric:
+  must_include:
+    - {id: exclusion, any_of: ['BLOCK.*noindex']}
+    - {id: mismatch, any_of: ['CANON.*canonical']}
+  must_not_include: []
+  top_k: {k: 2, ids: [BLOCK, CANON]}

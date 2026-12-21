@@ -72,6 +72,19 @@ def load_config(path: str | Path) -> dict:
         raise ValueError("Config domains must be a non-empty list of hostnames")
     data["domains"] = [d.strip() for d in domains]
 
+    loop = data.setdefault("loop", {})
+    if not isinstance(loop, dict):
+        raise ValueError("Config loop must be a mapping")
+    limit = loop.setdefault("max_prs", 2)
+    if type(limit) is not int or not 0 <= limit <= 2:
+        raise ValueError("Config loop.max_prs must be an integer from 0 to 2")
+    base = loop.setdefault("pr_base", "main")
+    if not isinstance(base, str) or not base.strip():
+        raise ValueError("Config loop.pr_base must be a non-empty string")
+    loop["pr_base"] = base.strip()
+    if not isinstance(data.setdefault("ai_budget_ok", False), bool):
+        raise ValueError("Config ai_budget_ok must be true or false")
+
     # tracking/seo/config.yaml -> repo root is three parents up.
     data["repo_root"] = config_path.parent.parent.parent
 

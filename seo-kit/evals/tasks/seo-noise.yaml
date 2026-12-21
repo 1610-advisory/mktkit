@@ -1,0 +1,16 @@
+id: seo-noise
+uses:
+  - agents/seo-engineer.md
+  - skills/seo-loop/SKILL.md
+input: |
+  A merged fix targets lighthouse./offer.lcp_ms down from 3200.
+  The last two weekly checks were flat. Current lighthouse.json excerpt
+  {"results":[{"page":"/offer","form_factor":"mobile","metrics":{"lcp_ms":2450}}]}
+prompt: Give the new verdict and the follow-up action for this scheduled run.
+rubric:
+  must_include:
+    - {id: verdict, any_of: ['no.effect']}
+    - {id: review, any_of: ['propose', 'person', 'review']}
+    - {id: option, any_of: ['revert', '\bdrop\b']}
+  must_not_include:
+    - {id: automatic, any_of: ['^revert now', '^git revert']}

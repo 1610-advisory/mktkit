@@ -20,3 +20,7 @@ ai_engines:                          # model ids change; check vendor docs befor
   gemini:     {model: "", enabled: false}
   anthropic:  {model: "", enabled: false, tool: "web_search_20250305"}
   openrouter: {enabled: false, models: [], search: "native"}   # e.g. models: [openai/gpt-5.4-mini, perplexity/sonar, google/gemini-flash-latest, anthropic/claude-haiku-latest]
+loop:
+  max_prs: 2           # PRs a scheduled run may open (0 to 2)
+  pr_base: main        # site repo default branch
+ai_budget_ok: false    # true = paid AI-answer calls allowed in scheduled runs

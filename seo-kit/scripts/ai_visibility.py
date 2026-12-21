@@ -17,6 +17,7 @@ Usage:
         --out tracking/seo/snapshots/2026-10-27/ai.json \\
         [--engines openai,perplexity,openrouter] [--runs 3] [--dry-run] [--max-calls 100]
 
+Live calls require ai_budget_ok: true in config.
 --dry-run prints the plan (engines that would run, engines skipped and why,
 total calls) and makes no request. Each openrouter:<model> is listed with its
 own call count.
@@ -1307,6 +1308,9 @@ def main(argv: list[str] | None = None) -> int:
         print("Error: --max-calls must be 0 or more.", file=sys.stderr)
         return 1
     config = load_client(args.config)
+    if not args.dry_run and config.get("ai_budget_ok") is not True:
+        print("Error: paid calls require ai_budget_ok: true. Use --dry-run.", file=sys.stderr)
+        return 1
     try:
         prompts = load_prompts(args.prompts)
     except (OSError, ValueError, yaml.YAMLError) as exc:
