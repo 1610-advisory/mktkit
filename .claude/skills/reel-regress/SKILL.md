@@ -6,9 +6,10 @@ description: >
   proven before it ships. Use when the user says "run the fixtures", "regress
   the cutter", "did the engine change break anything", "add this as a
   fixture", or after any edit to cut-video.py, finish-reel.py,
-  stills-to-broll.py, render-reel.py, or qa-reel.py.
+  stills-to-broll.py, render-reel.py, qa-reel.py, reel.py, ffmpeg_backend.py
+  or resolve_ops.py.
 metadata:
-  version: 1.0.0
+  version: 1.1.0
 ---
 
 # Reel regress
@@ -42,6 +43,8 @@ Read the report table first (result, render time, duration, QA verdict, punches 
 1. Pick an approved reel. Copy its resolved `*.reel.json` from beside the render into the fixtures folder as `<name>.reel.json`; keep every path absolute.
 2. Write `<name>.fixture.json` (copy the example): expected duration window, punch count, hook present, cover text, QA verdict, and the gold mp4 path if the reviewer signed one off.
 3. Run `--only <name>` once and confirm it passes. Commit both files in the client repo.
+
+**An `edit.json` piece** (built with `reel.py`): in step 1 copy its `edit.json` as `<name>.edit.json`. In the descriptor use `"plan": "<name>.edit.json"`, `"style": "<path to reel-style.json>"` and `"route": "ffmpeg"` in place of `manifest`. Give it the approved Resolve render as `gold`, with `ssim_min` and `mean_diff_max` (the largest mean color difference of a frame, 0 to 255): then the fixture proves that both routes still draw the same picture. It builds the full-size file, about a minute or more per piece.
 
 ## Must not
 

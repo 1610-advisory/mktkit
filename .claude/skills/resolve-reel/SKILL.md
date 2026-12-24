@@ -12,14 +12,14 @@ description: >
   a cut-video reel. When the tool is not named, pick between this and cut-video
   with references/edit-route.md.
 metadata:
-  version: 1.3.0
+  version: 1.4.0
 ---
 
 # Resolve Reel
 
 The Resolve twin of `cut-video`. You decide what is said and shown; Resolve does the cut, grade, audio and render through the MCP; these scripts do the color math and the graphics so every result is repeatable and checkable. Proven end to end: the helpers rebuild a delivered reel pixel for pixel.
 
-**Right route?** Resolve suits a piece the person will watch and may tweak (they get an editable project), color-critical and cinematic cuts, and wordless montages. The ffmpeg route (`cut-video`) suits batches, unattended or headless runs, and script-rebuildable cuts. Decide with `references/edit-route.md` (toolkit root), honoring the business's `edit_route` preference, and say which route in one line. On delivery, name the Resolve project and the exported `.drp`.
+**Right route?** The same `edit.json` builds on both: `--route resolve` or `--route ffmpeg`. Resolve suits a piece the person will watch and may tweak (they get an editable project), color-critical and cinematic cuts, and wordless montages. The ffmpeg route suits batches, unattended or headless runs, and a machine where Resolve is closed. Decide with `references/edit-route.md` (toolkit root), honoring the business's `edit_route` preference, and say which route in one line. On delivery, name the Resolve project and the exported `.drp`.
 
 Load the business's pack first (`mkt-kit`). Read `references/edit-craft.md` (toolkit root): the house edit rules and gates for every business, and how to file a reviewer's note. Then read the business's files below. **Everything that makes a reel look like that business lives in the business's repo, never here.**
 
@@ -50,7 +50,9 @@ Load the business's pack first (`mkt-kit`). Read `references/edit-craft.md` (too
 | `scripts/grade_solve.py` | Per-shot CDL (slope / offset / sat) from DWG/DI stills: face-anchored exposure, auto neutral WB, black point |
 | `scripts/review_looks.py` | Numbered look-review page (HTML + JPEG) on real frames |
 | `scripts/house_graphics.py` | House captions + cover as ProRes 4444 alpha, via cut-video's own cue/ASS/safe-zone code |
-| `scripts/reel.py` | **The default way in.** `prep` (one packet: transcript phrases, silence valleys, contact sheets), `build` (gates + Resolve + render + loudness + QA in one command, cached), `qa` (one JSON + one sheet), `lock` (one Resolve, many sessions) |
+| `scripts/reel.py` | **The default way in.** `prep` (one packet: transcript phrases, silence valleys, contact sheets), `build` (gates + Resolve + render + loudness + QA in one command, cached), `qa` (one JSON + one sheet), `apply` (the reviewer's keep / change / drop taps into the plan), `doctor` (is Resolve ready?), `lock` (one Resolve, many sessions) |
+| `scripts/ffmpeg_backend.py` | Draws the same plan without Resolve (`--route ffmpeg`): same color math, cached per cut |
+| `scripts/cut_review.py`, `scripts/resolve_doctor.py` | Behind `apply` and `doctor` |
 | `scripts/resolve_ops.py` | Resolve helpers to `exec` inside `run_script_unsafe` |
 | `scripts/cut_check.py` | Cut gates: A-roll hold + hidden joins (`aroll`), clean 48 kHz edges (`edges`). Exit 3 on FAIL |
 | `resources/*.example.json` | `edit`, `grade`, `look`, `cut` shapes |
@@ -63,12 +65,15 @@ Use `reel.py`; the numbered steps below are what it runs, kept as the manual fal
 ```
 python3 scripts/reel.py prep  --work DIR --footage FILES... --note NOTE.md --style reel-style.json
 # read DIR/prep.md, write DIR/edit.json (the decisions)
-python3 scripts/reel.py build --edit DIR/edit.json --style reel-style.json --version vN --owner <business>
+python3 scripts/reel.py doctor --style reel-style.json                 # Resolve route: is it ready? what to fix
+python3 scripts/reel.py build --edit DIR/edit.json --style reel-style.json --version vN --owner <business> [--route ffmpeg]
 python3 scripts/reel.py qa    --video FINAL.mp4 --edit DIR/edit.json --style reel-style.json
 ```
 
 - One reel = one `reel-editor` agent, then one `reel-qa` agent (plugin agents). At most two rounds (edit-craft #9), then the reviewer.
 - `build` takes the Resolve lock; if another session holds it, wait or report. Never drive Resolve by hand while a lock is held.
+- **Cut-by-cut notes.** `build` writes `<piece>_vN.cuts.json`. Send it with the video to a review page that takes it (review-hub: `submit --cuts`). When the taps come back: `reel.py apply --edit DIR/edit.json --answers JOB.json`. It drops the cuts, moves the rest up, hides the new joins, and prints the cuts he wants changed. Those are yours; then build the next version.
+- **A photo as a cutaway:** name the image file in `clips`. The build makes a slow push from it (`focus`, `push`, `move`).
 - Do not call the MCP's `get_whats_new` or read `REFERENCE.md` on every build. Read them only when a Resolve call fails.
 - Keep run notes short: the build writes `build-vN.json`; add only decisions and reviewer notes to the piece's run notes.
 

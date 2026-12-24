@@ -983,6 +983,31 @@ def test_multi_root_mirror_and_unplugged(tmp: Path) -> None:
     assert "dropped=1" in r.stdout, r.stdout
 
 
+def test_media_library_takes_only_clear_rights(tmp: Path) -> None:
+    lib = tmp / "library"
+    nodes = []
+    for i, (name, rights) in enumerate((("mill", "cc0"), ("depot", "us-public-domain"), ("poster", "review"))):
+        make_still(lib / "images" / "set" / f"{name}.jpg", 900, 1200, (40 * i, 90, 120), i, name)
+        nodes.append({"type": "image", "file": f"images/set/{name}.jpg", "rights": rights, "title": f"The {name}",
+                      "summary": "Workers load grain wagons.", "institution": "City Museum"})
+    make_still(lib / "images" / "set" / "uncataloged.jpg", 900, 1200, (9, 9, 9), 7, "x")
+    write = lambda ns: (lib / "graph.json").write_text(json.dumps({"nodes": ns}), encoding="utf-8")  # noqa: E731
+    write(nodes)
+    out = tmp / "library.json"
+    run(INDEX_PY, ["--media-library", str(lib), "--out", str(out)])
+    entries = {Path(e["path"]).stem: e for e in load_json(out)["entries"]}
+    assert set(entries) == {"mill", "depot"}, set(entries)
+    assert entries["mill"]["caption"] == "The mill. Workers load grain wagons [cc0, City Museum]"
+    # nothing clear, and another --root that holds the library: still nothing gets in
+    write([{**n, "rights": "review"} for n in nodes])
+    run(INDEX_PY, ["--media-library", str(lib), "--out", str(out), "--update"])
+    assert load_json(out)["entries"] == []
+    run(INDEX_PY, ["--root", str(tmp / "library"), "--media-library", str(lib), "--out", str(out)])
+    assert load_json(out)["entries"] == []
+    r = run(INDEX_PY, ["--out", str(out)], check=False)
+    assert r.returncode == 2 and "--root or --media-library" in r.stderr + r.stdout
+
+
 def main() -> int:
     test_help()
     test_prefix_table()
@@ -1013,6 +1038,7 @@ def main() -> int:
         test_raw_clip_exclusions(tmp)
         test_update_keeps_frames(tmp)
         test_multi_root_mirror_and_unplugged(tmp)
+        test_media_library_takes_only_clear_rights(tmp)
     print("all tests passed")
     return 0
 

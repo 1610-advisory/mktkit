@@ -653,6 +653,25 @@ def harvest_page_text(text: str, harvest: AltHarvest) -> None:
         harvest.add(src, alt, title)
 
 
+LIBRARY_RIGHTS = ("cc0", "us-public-domain")
+
+
+def load_media_library(root: Path) -> dict[str, str]:
+    """{absolute picture path: "title. note [rights, institution]"} for pictures anyone may use."""
+    graph = root / "graph.json"
+    if not graph.exists():
+        die(f"broll-index: no graph.json in {root}", 2)
+    out = {}
+    for n in json.loads(graph.read_text(encoding="utf-8")).get("nodes") or []:
+        if n.get("type") != "image" or n.get("rights") not in LIBRARY_RIGHTS or not n.get("file"):
+            continue
+        f = root / n["file"]
+        if f.exists():
+            words = ". ".join(str(n[k]).strip(" .") for k in ("title", "summary") if n.get(k))
+            out[str(f.resolve())] = f"{words} [{n['rights']}, {n.get('institution') or 'source in catalog'}]"
+    return out
+
+
 def load_captions_from_alt(dirs: list[Path]) -> AltHarvest:
     harvest = AltHarvest()
     for root in dirs:
@@ -1373,7 +1392,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument(
-        "--root", action="append", type=Path, required=True,
+        "--root", action="append", type=Path, default=[],
         help="Library or job folder to walk. Repeatable.",
     )
     p.add_argument(
@@ -1391,6 +1410,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--captions", type=Path, default=None,
         help="JSON {filename: text} or CSV with file,caption columns. Matched by basename. "
              "Wins over --captions-from-alt when both caption the same file.",
+    )
+    p.add_argument(
+        "--media-library", type=Path, default=None, metavar="DIR",
+        help="A cataloged picture library (graph.json + images/, each picture with a rights field). "
+             "Adds its pictures with their titles and notes as captions, and only those whose rights are "
+             "cc0 or us-public-domain. Can stand alone or go beside --root.",
     )
     p.add_argument(
         "--captions-from-alt", action="append", type=Path, default=None, metavar="DIR",
@@ -1470,6 +1495,13 @@ def main(argv: list[str] | None = None) -> int:
             die(f"broll-index: captions file not found: {args.captions}", 2)
         captions = load_captions(args.captions)
 
+    library: dict[str, str] = {}
+    if args.media_library is not None:
+        library = load_media_library(args.media_library)
+        roots.append((args.media_library / "images").resolve())
+    if not roots:
+        die("broll-index: give --root or --media-library", 2)
+
     harvest: AltHarvest | None = None
     alt_dirs = list(args.captions_from_alt or [])
     if alt_dirs:
@@ -1483,6 +1515,10 @@ def main(argv: list[str] | None = None) -> int:
         harvest = load_captions_from_alt(resolved_alt)
 
     files = walk_media(roots)
+    if args.media_library is not None:       # by place, not by root: another --root may hold the library too
+        lib_root, n_all = roots[-1], len(files)
+        files = [f for f in files if lib_root not in f[0].resolve().parents or str(f[0].resolve()) in library]
+        print(f"[broll-index] media library: {len(library)} pictures with clear rights, {n_all - len(files)} left out")
     files, variant_of_map, n_variant_skip, n_exclude = filter_variants_and_excludes(
         files,
         keep_variants=bool(args.keep_variants),
@@ -1513,6 +1549,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.update and not args.out.exists():
         eprint(f"broll-index: --update but {args.out} is missing; building fresh")
 
+    if args.media_library is not None:       # rights can be taken back: an old entry must still be in the clear list
+        old["entries"] = [e for e in old.get("entries") or []
+                          if lib_root not in Path(e.get("path") or "/").parents or e["path"] in library]
     old_by_path = {e.get("path"): e for e in old.get("entries") or [] if e.get("path")}
     # A file that moved to another root (same rel, size, and head hash) keeps
     # its entry: descriptions, rejects, vectors, and thumbs.
@@ -1569,6 +1608,7 @@ def main(argv: list[str] | None = None) -> int:
             abs_p = str(path.resolve())
         except OSError:
             abs_p = str(path)
+        cap = library.get(abs_p) or cap
         vof = variant_of_map.get(abs_p)
         return cap, page_title, vof
 

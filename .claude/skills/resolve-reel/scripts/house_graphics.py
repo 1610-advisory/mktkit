@@ -114,7 +114,8 @@ for i, ln in enumerate(lines):
     if ln.startswith('Style: Default,'):
         f = ln.split(','); f[3] = '&H00FFFFFF'; f[5] = '&H80FFFFFF'; lines[i] = ','.join(f)
 matte.write_text('\n'.join(lines) + '\n')
-src = f'color=c=black:s=1080x1920:r=30000/1001:d={frames / fps:.4f}'
+SC = int(CFG.get('output_scale', 1) or 1)   # graphics drawn at SCx the 1080x1920 timeline, fill it exactly
+src = f'color=c=black:s={1080 * SC}x{1920 * SC}:r=30000/1001:d={frames / fps:.4f}'
 fontsdir = cap_font.parent
 subprocess.run(['ffmpeg', '-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', src, '-f', 'lavfi', '-i', src,
                 '-filter_complex',
@@ -125,26 +126,26 @@ subprocess.run(['ffmpeg', '-y', '-hide_banner', '-loglevel', 'error', '-f', 'lav
                 '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16', str(out / 'captions.mov')], check=True)
 
 # --- cover: display font, centered or upper-safe, soft shadow ---
-font = ImageFont.truetype(str(need(cv['font'], 'cover font')), cv.get('size', 72))
+font = ImageFont.truetype(str(need(cv['font'], 'cover font')), cv.get('size', 72) * SC)
 text = CFG['cover_text'].upper() if cv.get('case', 'as-is') == 'upper' else CFG['cover_text']
-canvas = Image.new('RGBA', (1080, 1920), (0, 0, 0, 0))
+canvas = Image.new('RGBA', (1080 * SC, 1920 * SC), (0, 0, 0, 0))
 l, t, r, b = ImageDraw.Draw(canvas).textbbox((0, 0), text, font=font, align='center')
-x = (1080 - (r - l)) // 2 - l
-y = (1920 - (b - t)) // 2 - t if cv.get('anchor', 'center') == 'center' else safe['top'] + 24 - t
+x = (1080 * SC - (r - l)) // 2 - l
+y = (1920 * SC - (b - t)) // 2 - t if cv.get('anchor', 'center') == 'center' else (safe['top'] + 24) * SC - t
 rs = (STYLE.get('resolve') or {}).get('cover_shadow', {})
 sh = None if rs is False else {**DEFAULT_SHADOW, **(rs or {})}
 # optional soft dark pad behind the cover text, for long text held over busy footage
 sc = (STYLE.get('resolve') or {}).get('cover_scrim')
 if sc:
-    pad, bl = sc.get('pad', 120), sc.get('blur', 70)
+    pad, bl = sc.get('pad', 120) * SC, sc.get('blur', 70) * SC
     layer = Image.new('RGBA', canvas.size, (0, 0, 0, 0))
     ImageDraw.Draw(layer).rounded_rectangle((x + l - pad, y + t - pad, x + r + pad, y + b + pad), pad // 2,
                                             fill=(0, 0, 0, round(255 * sc.get('alpha', 0.45))))
     canvas = Image.alpha_composite(canvas, layer.filter(ImageFilter.GaussianBlur(bl)))
 if sh:
     layer = Image.new('RGBA', canvas.size, (0, 0, 0, 0))
-    ImageDraw.Draw(layer).text((x, y + sh['y']), text, font=font, align='center', fill=(0, 0, 0, round(255 * sh['alpha'])))
-    canvas = Image.alpha_composite(layer.filter(ImageFilter.GaussianBlur(sh['blur'] / 2)), canvas)
+    ImageDraw.Draw(layer).text((x, y + sh['y'] * SC), text, font=font, align='center', fill=(0, 0, 0, round(255 * sh['alpha'])))
+    canvas = Image.alpha_composite(layer.filter(ImageFilter.GaussianBlur(sh['blur'] * SC / 2)), canvas)
 ImageDraw.Draw(canvas).text((x, y), text, font=font, align='center', fill=cv.get('color', '#FFFFFF'))
 canvas.save(out / 'cover.png')
 cover_frames = round(cv.get('seconds', 2.0) * fps)
@@ -152,6 +153,6 @@ subprocess.run(['ffmpeg', '-y', '-hide_banner', '-loglevel', 'error', '-loop', '
                 '-i', str(out / 'cover.png'), '-frames:v', str(cover_frames), '-c:v', 'prores_ks',
                 '-profile:v', '4444', '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16', str(out / 'cover.mov')], check=True)
 
-print(f'{len(cues)} cues | platforms {platforms} | safe {safe} | layout {layout} | cover {cover_frames} f at y={y}')
+print(f'{len(cues)} cues | platforms {platforms} | safe {safe} | layout {layout} | cover {cover_frames} f at y={y / SC:.0f}')
 for s0, e0, txt in cues:
     print(f'{s0:6.2f}-{e0:6.2f}  ' + txt.replace('\\N', ' / '))

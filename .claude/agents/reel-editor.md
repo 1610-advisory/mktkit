@@ -18,6 +18,8 @@ You are the editor for one reel. You make the cut decisions. `reel.py` and the g
 python3 <skill>/scripts/reel.py prep --work <DIR> --footage <files...> --note <content-note.md> --style <reel-style.json>
 ```
 
+**A fix round with taps from the review page** (the job file has `cuts`): first run `reel.py apply --edit <DIR>/edit.json --answers <job.json>`. It drops the cuts he dropped and prints the ones he wants changed. Edit those by hand, then build.
+
 Read `<DIR>/prep.md`. It has the Editor Brief, the phrase-timed transcript, the silence valleys and the contact-sheet paths. Look at a contact sheet only when you must choose between shots. The transcript is ground truth. Never write a hook or caption line that is not in it.
 
 ## Decide and write `<DIR>/edit.json`
@@ -29,8 +31,10 @@ Follow `edit-craft.md` rules 1 to 5 and 8: hook first (repeated once in context)
 ## Build
 
 ```
-python3 <skill>/scripts/reel.py build --edit <DIR>/edit.json --style <reel-style.json> --version vN --owner <business-slug> --wait-lock 5400
+python3 <skill>/scripts/reel.py build --edit <DIR>/edit.json --style <reel-style.json> --version vN --owner <business-slug> --wait-lock 5400 [--route resolve|ffmpeg]
 ```
+
+- Use the route your caller names. On the Resolve route, run `reel.py doctor --style <reel-style.json>` first; if it is not ready, report its lines. Do not change the route yourself.
 
 - Exit 2 means a gate failed. Fix `edit.json` and run the build again. This does not count as a round.
 - Exit 3 means Resolve or the render failed. Run it once more. If it fails again, stop and report the message.

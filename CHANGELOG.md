@@ -2,6 +2,15 @@
 
 Plain-language history of the 1610 Marketing Toolkit. Newest first.
 
+## 2026-12-23
+- One edit plan for reels. The same plan now builds in DaVinci Resolve or with ffmpeg: same cuts, framing, corner box, color, captions and checks. You no longer need Resolve open to finish a talking reel, and moving a piece from one to the other needs no rework.
+- Cut-by-cut review. Each build writes a list of its cuts. On a review page that takes it, you tap keep, change or drop for each cut; the dropped cuts leave the plan and the rest closes up, with no retyping.
+- `reel.py doctor` says in a second if Resolve is ready, and what to fix. A build no longer does minutes of work before it finds that Resolve is closed.
+- The cover check no longer fails a good cover. It now looks for the cover's own letters in the picture, not for contrast.
+- A photo can be a cutaway: name the image in the plan and the build makes a slow push from it. The B-roll search can also use a cataloged picture library, and takes only pictures that anyone may use.
+- Reels can show the speaker in a corner box over a screen recording, and can be delivered in 4K. New edit rules: a dark pad behind text on busy footage, no one-frame flashes, show the screen, one idea per short.
+- Reference reels can now be edit plans, compared with the approved render for picture and color.
+
 ## 2026-12-21
 - seo-kit: each business can keep its own Search Console sign-in. Set `SEO_GSC_TOKEN` to a token path for that business.
 - seo-kit: the Search Console script no longer opens a browser sign-in in a scheduled run. It opens one only in a person's terminal.
