@@ -498,6 +498,41 @@ def test_resolve_backend_injects_resolve_into_resolve_ops(monkeypatch):
     assert be.open_project('Test Project') == 'opened'
 
 
+def test_new_project_on_a_fresh_resolve(monkeypatch):
+    from unittest import mock
+    fake = mock.MagicMock(name='resolve')
+    pm = fake.GetProjectManager.return_value
+    cur = pm.GetCurrentProject.return_value
+    pm.GetProjectListInCurrentFolder.return_value = ['Other']
+    monkeypatch.setattr(reel, 'connect_resolve', lambda: fake)
+    monkeypatch.setattr(reel.time, 'sleep', lambda s: None)
+    be = reel.ResolveBackend()
+    be.connect()
+    cur.GetName.return_value, cur.GetTimelineCount.return_value = 'Untitled Project', 0
+    root = cur.GetMediaPool.return_value.GetRootFolder.return_value
+    root.GetClipList.return_value, root.GetSubFolderList.return_value = [], []
+    pm.CreateProject.side_effect = [None, mock.MagicMock()]
+    assert be.open_project('New') == 'created'                      # the second try, from a page
+    fake.OpenPage.assert_called_once_with('media')
+    pm.SaveProject.assert_not_called()
+    pm.CreateProject.side_effect = [None, None]
+    with pytest.raises(RuntimeError, match='gives no reason'):      # not "project exists"
+        be.open_project('New')
+    pm.CreateProject.side_effect = None
+    root.GetSubFolderList.return_value = ['Bin']                    # work in it, or no answer: saved first
+    be.open_project('New')
+    root.GetSubFolderList.return_value, root.GetClipList.return_value = [], None
+    be.open_project('New')
+    cur.GetMediaPool.return_value = None
+    be.open_project('New')
+    assert pm.SaveProject.call_count == 3
+    pm.CreateProject.reset_mock()
+    pm.SaveProject.return_value = False                             # not saved: nothing is replaced
+    with pytest.raises(RuntimeError, match='could not save'):
+        be.open_project('New')
+    pm.CreateProject.assert_not_called()
+
+
 def test_build_refuses_when_lock_held(media, tmp_path, monkeypatch):
     monkeypatch.setenv('REEL_LOCK', str(tmp_path / 'resolve.lock'))
     reel.lock_acquire('other-session', 'busy', pid=os.getpid())

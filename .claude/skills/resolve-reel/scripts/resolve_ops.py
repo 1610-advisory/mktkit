@@ -21,10 +21,21 @@ REC709_OUT = ('Rec.709', 'Gamma 2.4')
 def new_project(name, width=1080, height=1920, fps='29.97'):
     """Create a project with DWG/DI color management, Rec.709 out, tone + gamut mapping off."""
     pm = resolve.GetProjectManager()
-    pm.SaveProject()
-    p = pm.CreateProject(name)
-    if not p:
+    here, cur = pm.GetProjectListInCurrentFolder() or [], pm.GetCurrentProject()
+    if name in here:
         raise RuntimeError(f'project exists: {name}')
+    empty = blank(cur, here)
+    if cur and not empty and not pm.SaveProject():
+        raise RuntimeError('Resolve could not save the project that is open now. Save or close it by hand, then build again')
+    p = pm.CreateProject(name)
+    if not p and empty:                     # a fresh start sits on the Project Manager; a page closes it
+        resolve.OpenPage('media')
+        time.sleep(2)
+        if blank(pm.GetCurrentProject(), here):
+            p = pm.CreateProject(name)
+    if not p:
+        raise RuntimeError(f'Resolve would not create project {name!r} and gives no reason. '
+                           'Close any dialog on its screen, or use another name')
     for k, v in [('timelineResolutionWidth', str(width)), ('timelineResolutionHeight', str(height)),
                  ('timelineFrameRate', fps), ('colorScienceMode', 'davinciYRGBColorManagedv2'),
                  ('separateColorSpaceAndGamma', '1')]:
@@ -34,6 +45,16 @@ def new_project(name, width=1080, height=1920, fps='29.97'):
                  ('colorSpaceOutputToneMapping', 'None'), ('colorSpaceOutputGamutMapping', 'None')]:
         p.SetSetting(k, v)
     return p
+
+
+def blank(p, saved):
+    """The empty project Resolve starts with: never saved, so there is nothing to save. Any answer
+    that is missing counts as not empty."""
+    if not p or p.GetName() != 'Untitled Project' or 'Untitled Project' in saved or p.GetTimelineCount() != 0:
+        return False
+    pool = p.GetMediaPool()
+    root = pool and pool.GetRootFolder()
+    return bool(root) and root.GetClipList() in ([], {}) and root.GetSubFolderList() in ([], {})
 
 
 def set_output(p, space, gamma):
