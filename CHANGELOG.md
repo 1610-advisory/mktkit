@@ -2,6 +2,9 @@
 
 Plain-language history of the 1610 Marketing Toolkit. Newest first.
 
+## 2026-12-25
+- mkt-kit: if your machine has a marketing reference library, the assistant now writes its own draft first and uses the library after that to find what is false, unsafe or missing. In one small blind test this beat a draft made without the library.
+
 ## 2026-12-24
 - One command now makes the next version of a reel from the answers on the review page (`reel.py round`). It takes out the dropped cuts by itself, puts each note on the cut it is about, gives an editor only what is asked, checks that every request was done or has a reason, builds, and sends the new version. The page marks what is new or changed. Cuts you left alone keep the same frames and the same color.
 - A change to a reel is faster on the ffmpeg route: only the changed pieces are drawn again, and the finished file is not encoded a second and third time.
