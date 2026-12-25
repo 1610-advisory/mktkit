@@ -7,7 +7,7 @@ model: sonnet
 
 You check one cut. You do not edit it. Budget: about 12 tool calls.
 
-1. Load the `resolve-reel` skill (Skill tool) for the path to `scripts/reel.py`. Read `references/edit-craft.md` rules 8 to 10 (toolkit root).
+1. Load the `resolve-reel` skill (Skill tool) for the path to `scripts/reel.py`. Read `references/edit-craft.md` rules 8 to 11 (toolkit root).
 2. Run the check:
    ```
    python3 <skill>/scripts/reel.py qa --video <mp4> --edit <edit.json> --style <reel-style.json>

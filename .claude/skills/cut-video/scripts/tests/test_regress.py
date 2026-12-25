@@ -460,8 +460,65 @@ def test_allow_qa_fail_bitrate() -> None:
         shutil.rmtree(json_out.parent, ignore_errors=True)
 
 
+FAKE_REEL = '''
+import json, os, subprocess, sys
+from pathlib import Path
+args = [x for x in sys.argv[2:] if x != "--force"]
+a = dict(zip(args[::2], args[1::2]))
+edit = Path(a["--edit"]); plan = json.loads(edit.read_text())
+if plan.get("gate_fails"):
+    print("FAIL gate aroll: too short"); sys.exit(2)
+(edit.parent / "build-regress.json").write_text(json.dumps({"status": "ok"}))
+(edit.parent / "seen.json").write_text(json.dumps({**plan, "args": a}))
+out = edit.parent / "piece_regress.mp4"
+subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"color=c={plan['color']}:s=270x480:r=30:d=3",
+                "-pix_fmt", "yuv420p", str(out)], check=True)
+out.with_suffix(".cuts.json").write_text(json.dumps({"cuts": [{"kind": "talk", "label": "Hook"}, {"kind": "picture", "label": ""}]}))
+out.with_suffix(".qa.json").write_text(json.dumps({"verdict": "pass", "fails": []}))
+'''
+
+
+def test_plan_fixture() -> None:
+    root = Path(tempfile.mkdtemp(prefix="regress-plan-"))
+    saved = regress.REEL_SCRIPT
+    try:
+        regress.REEL_SCRIPT = root / "fake_reel.py"
+        regress.REEL_SCRIPT.write_text(FAKE_REEL, encoding="utf-8")
+        gold = root / "gold.mp4"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=0x406080:s=270x480:r=30:d=3",
+                        "-pix_fmt", "yuv420p", str(gold)], check=True)
+        plan = {"id": "piece", "color": "0x406080", "clips": {"C1": "video/take.mp4", "C2": {"path": "/abs/b.mp4", "audio": "b.wav"}}}
+        write_json(root / "a.edit.json", plan)
+        write_json(root / "a.fixture.json", {
+            "schema": "reel-fixture/1", "name": "a", "plan": "a.edit.json", "style": "style.json", "gold": "gold.mp4",
+            "expect": {"duration_window": [2.9, 3.1], "punch_count": 1, "hook_present": True, "qa_verdict": "pass"},
+            "gold_tolerance": {"duration_s": 0.1, "ssim_min": 0.9, "mean_diff_max": 2}})
+
+        def once(**over):
+            write_json(root / "a.edit.json", {**plan, **over})
+            return regress.run_plan_fixture(regress.discover_fixtures(root)[0], run_dir=root / "run", skip_render=False,
+                                            timeout_s=60)
+        rec = once()
+        assert rec["result"] == "PASS", rec["checks"]
+        seen = json.loads((root / "run" / "a" / "seen.json").read_text())
+        assert seen["clips"]["C1"]["path"] == str(root.resolve() / "video" / "take.mp4")
+        assert seen["clips"]["C2"] == {"path": "/abs/b.mp4", "audio": str(root.resolve() / "b.wav")}
+        assert seen["project"] == "regress a" and seen["args"]["--route"] == "ffmpeg"
+        # a small change of color that SSIM does not see
+        rec = once(color="0x4C6C8C")
+        assert [c["id"] for c in rec["checks"] if not c["ok"]] == ["gold_color"], rec["checks"]
+        # a build that a gate stops must not pass with the video of the last run
+        rec = once(gate_fails=True)
+        assert rec["result"] == "FAIL" and "gate aroll" in rec["error"], rec
+        assert "reel.py build" in run_cli(["--fixtures", str(root), "--dry-run"]).stdout
+    finally:
+        regress.REEL_SCRIPT = saved
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def main() -> int:
     tests = [
+        test_plan_fixture,
         test_ssim_parser,
         test_expectation_evaluator,
         test_help_exits_zero,

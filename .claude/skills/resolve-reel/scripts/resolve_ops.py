@@ -21,10 +21,21 @@ REC709_OUT = ('Rec.709', 'Gamma 2.4')
 def new_project(name, width=1080, height=1920, fps='29.97'):
     """Create a project with DWG/DI color management, Rec.709 out, tone + gamut mapping off."""
     pm = resolve.GetProjectManager()
-    pm.SaveProject()
-    p = pm.CreateProject(name)
-    if not p:
+    here, cur = pm.GetProjectListInCurrentFolder() or [], pm.GetCurrentProject()
+    if name in here:
         raise RuntimeError(f'project exists: {name}')
+    empty = blank(cur, here)
+    if cur and not empty and not pm.SaveProject():
+        raise RuntimeError('Resolve could not save the project that is open now. Save or close it by hand, then build again')
+    p = pm.CreateProject(name)
+    if not p and empty:                     # a fresh start sits on the Project Manager; a page closes it
+        resolve.OpenPage('media')
+        time.sleep(2)
+        if blank(pm.GetCurrentProject(), here):
+            p = pm.CreateProject(name)
+    if not p:
+        raise RuntimeError(f'Resolve would not create project {name!r} and gives no reason. '
+                           'Close any dialog on its screen, or use another name')
     for k, v in [('timelineResolutionWidth', str(width)), ('timelineResolutionHeight', str(height)),
                  ('timelineFrameRate', fps), ('colorScienceMode', 'davinciYRGBColorManagedv2'),
                  ('separateColorSpaceAndGamma', '1')]:
@@ -34,6 +45,16 @@ def new_project(name, width=1080, height=1920, fps='29.97'):
                  ('colorSpaceOutputToneMapping', 'None'), ('colorSpaceOutputGamutMapping', 'None')]:
         p.SetSetting(k, v)
     return p
+
+
+def blank(p, saved):
+    """The empty project Resolve starts with: never saved, so there is nothing to save. Any answer
+    that is missing counts as not empty."""
+    if not p or p.GetName() != 'Untitled Project' or 'Untitled Project' in saved or p.GetTimelineCount() != 0:
+        return False
+    pool = p.GetMediaPool()
+    root = pool and pool.GetRootFolder()
+    return bool(root) and root.GetClipList() in ([], {}) and root.GetSubFolderList() in ([], {})
 
 
 def set_output(p, space, gamma):
@@ -53,23 +74,48 @@ def set_clip_input(p, clip, combined):
     return clip.GetClipProperty('Input Color Space')
 
 
-def build_timeline(p, name, spine, punches=(), zoom=1.067, rotation=0.0, extra_video_tracks=3):
+def place_video(mp, tl, item, a, n, track, record, length=None):
+    """Append item[a, a+n) video-only at record. With length (timeline frames), re-append until
+    the item covers exactly [record, record+length): Resolve floors the record length of a clip
+    whose rate differs from the timeline's (60 fps screen clip on 29.97 = one frame short), and
+    that frame shows the track below as a one-frame flash."""
+    for _ in range(8):
+        got = mp.AppendToTimeline([{'mediaPoolItem': item, 'startFrame': a, 'endFrame': a + n,
+                                    'trackIndex': track, 'recordFrame': record, 'mediaType': 1}]) or []
+        if not got:
+            raise RuntimeError(f'V{track} append failed at {record}')
+        it = got[0]
+        if length is None:
+            return it
+        s, d = it.GetStart(), it.GetDuration()       # read before DeleteClips: the handle dies
+        if s == record and d == length:
+            return it
+        tl.DeleteClips([it], False)
+        if s != record or d == 0:
+            break
+        n += 1 if d < length else -1
+    raise RuntimeError(f'V{track} item at {record} would not land at {length} frames')
+
+
+def build_timeline(p, name, spine, punches=(), zoom=1.067, rotation=0.0, extra_video_tracks=3, pips=()):
     """spine: [(media_pool_item, in_frame, out_frame), ...] on V1/A1 in playback order
-    (out is exclusive). punches: [(item, src_in, length, record_frame), ...] video-only on V2.
+    (out is exclusive). punches: [(item, src_in, src_length, record_frame[, timeline_length]), ...]
+    video-only on V2; with timeline_length the item is held to exactly that many frames.
+    pips: the same shape, video-only on V3 (the speaker's corner box; the caller sets its transform).
     Returns the timeline. Check one still: the R5 portrait flag is honoured by Resolve on
     most cards (rotation 0, zoom 1.067 fills the width); some cards need -90 / 1.91."""
     mp = p.GetMediaPool()
     tl = mp.CreateEmptyTimeline(name)
     p.SetCurrentTimeline(tl)
-    for _ in range(extra_video_tracks):
+    for _ in range(extra_video_tracks + (1 if pips else 0)):
         tl.AddTrack('video')
     t0, rec = tl.GetStartFrame(), 0
     for item, a, b in spine:
         mp.AppendToTimeline([{'mediaPoolItem': item, 'startFrame': a, 'endFrame': b, 'trackIndex': 1, 'recordFrame': t0 + rec}])
         rec += b - a
-    for item, a, n, at in punches:
-        mp.AppendToTimeline([{'mediaPoolItem': item, 'startFrame': a, 'endFrame': a + n, 'trackIndex': 2,
-                              'recordFrame': t0 + at, 'mediaType': 1}])
+    for track, lst in ((2, punches), (3, pips)):
+        for item, a, n, at, *length in lst:
+            place_video(mp, tl, item, a, n, track, t0 + at, length[0] if length else None)
     for k in (1, 2):
         for it in tl.GetItemListInTrack('video', k) or []:
             it.SetProperty('RotationAngle', rotation); it.SetProperty('ZoomX', zoom); it.SetProperty('ZoomY', zoom)
@@ -152,11 +198,13 @@ def voice_chain(tl, gain_db):
             it.SetProperty(k, v)
 
 
-def render(p, target_dir, name, timeout_s=300):
+def render(p, target_dir, name, timeout_s=300, width=1080, height=1920):
+    """Render size may exceed the timeline (1080x1920): Resolve is resolution independent and
+    re-samples each source from its native pixels at the output size."""
     p.DeleteAllRenderJobs()
     p.SetCurrentRenderFormatAndCodec('mp4', 'H264')
     p.SetRenderSettings({'SelectAllFrames': True, 'TargetDir': target_dir, 'CustomName': name,
-                         'FormatWidth': 1080, 'FormatHeight': 1920, 'VideoQuality': 'Best',
+                         'FormatWidth': int(width), 'FormatHeight': int(height), 'VideoQuality': 'Best',
                          'AudioCodec': 'aac', 'AudioSampleRate': 48000})
     job = p.AddRenderJob()
     p.StartRendering([job])

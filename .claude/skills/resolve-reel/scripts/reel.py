@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """reel.py: prep, build and QA a vertical reel in a few commands (resolve-reel skill).
 
+One plan, two routes: `build` draws the same edit.json in DaVinci Resolve or with ffmpeg (--route).
+
     reel.py prep  --work DIR --footage FILE [FILE...] [--note NOTE.md] [--style reel-style.json] [--words W.json ...]
     reel.py build --edit DIR/edit.json --style reel-style.json --version vN [--dry-run] [--owner NAME] [--force]
     reel.py qa    --video FILE.mp4 --edit DIR/edit.json [--ass captions.ass] [--style reel-style.json]
+    reel.py apply --edit DIR/edit.json --answers JOB.json          # the review page's taps -> edit.json
+    reel.py round --review 'CMD' --client ID --job JOBID [--editor NAME] [--editor-cmd 'ARGV {todo}'] [--no-submit]
+    reel.py round --job-file JOB.json                             # local edit and build, no page
+    reel.py doctor [--style reel-style.json]                       # is Resolve ready?
     reel.py lock  {acquire,release,status} --owner NAME
 
 The editor agent makes the decisions (what is said, what is shown, where each edge sits) and
@@ -27,7 +33,8 @@ edit.json (what `build` and `qa` read; times on a clip are SOURCE time, `at` is 
   "audio_fade_frames": 0,                    # optional default fade on every A1 edge
   "clips": {                                 # ids from prep.md
     "C1": {"path": "/abs/Video/take.MP4", "words": "/abs/Audio/take.json"},
-    "C2": {"path": "/abs/Video/broll.MP4", "input": "Rec.709 Gamma 2.4"}   # input: optional override
+    "C2": {"path": "/abs/Video/broll.MP4", "input": "Rec.709 Gamma 2.4"},  # input: optional override
+    "L1": {"path": "/abs/library/elevator.tif", "focus": [0.5, 0.4]}       # a photo: becomes a slow push
   },
   "picture": {"rotation": 0, "zoom": 1.067, "tight_factor": 1.12,
               "calibration": {"pan_px": 0.9375, "tilt_px": 1.0}},        # optional; px per Pan/Tilt unit
@@ -39,8 +46,10 @@ edit.json (what `build` and `qa` read; times on a clip are SOURCE time, `at` is 
   ],
   "punches": [                               # V2, picture only; src_in_s/dur_s/at_s or src_in/len/at
     {"k": "P1", "clip": "C2", "src_in_s": 29.6, "dur_s": 1.6, "at_s": 10.54,
-     "shows": "what the viewer sees", "line": "what is said over it"}
+     "shows": "what the viewer sees", "line": "what is said over it"},
+    {"k": "P2", "clip": "C3", "src_in_s": 4.0, "dur_s": 6.0, "at_s": 14.0, "pip": "tr"}   # speaker in a corner box
   ],
+  "pip": {"w": 252, "h": 448, "margin": 30, "top": 90, "view_w": 1080, "focus_px": [540, 960]},  # optional
   "edge_exceptions": {"K1 in": "runs into the word before"},  # rare: the build puts it in the dip + 1-frame fade
   "grade": {                                 # optional; default = one shot per clip, faces found
     "shots": {                               # automatically, B-roll matched to the first A-roll shot
@@ -52,6 +61,9 @@ edit.json (what `build` and `qa` read; times on a clip are SOURCE time, `at` is 
   }
 }
 
+A punch with "pip" ("tl" or "tr", or true for tr) shows the speaker on V3 in a corner box over it:
+the spine picture under the punch, at that segment's own framing, scaled to the box. The box shows
+view_w timeline pixels of the full frame around focus_px (box aspect).
 Tight framing without a zoom gets zoom x tight_factor. shift_px = [right, down] screen pixels,
 turned into Pan/Tilt with the calibration (default from the clip's display size; check a still).
 Everything that makes a reel look like one business comes from its reel-style.json.
@@ -64,6 +76,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import functools
 import hashlib
 import importlib.util
 import io
@@ -86,14 +99,31 @@ SKILLS = SCRIPTS.parents[1]
 CUT_SCRIPTS = SKILLS / 'cut-video' / 'scripts'
 CONTACT_SHEET = CUT_SCRIPTS / 'contact-sheet.py'
 FINISH = CUT_SCRIPTS / 'finish-reel.py'
+STILLS = CUT_SCRIPTS / 'stills-to-broll.py'
 QA_REEL = CUT_SCRIPTS / 'qa-reel.py'
 TRANSCRIBE = Path(os.environ.get('REEL_TRANSCRIBE') or SKILLS / 'transcribe-audio' / 'scripts' / 'transcribe.py')
 HOUSE_GRAPHICS = SCRIPTS / 'house_graphics.py'
 RESOLVE_OPS = SCRIPTS / 'resolve_ops.py'
+FFMPEG_BACKEND = SCRIPTS / 'ffmpeg_backend.py'
 CUT_CHECK = SCRIPTS / 'cut_check.py'
 
 FPS_DEFAULT = 30000 / 1001
 TL_W, TL_H = 1080, 1920
+
+
+def output_res(edit=None, style=None, cli=None):
+    """Delivery size. The timeline always stays 1080x1920 (every framing value is in those pixels);
+    only the render and the graphics scale. Order: --output-res, edit.json "output", style "output".
+    Must be a whole multiple of 1080x1920. Default 1080x1920."""
+    o = None
+    if cli:
+        w, h = cli.lower().split('x')
+        o = {'width': int(w), 'height': int(h)}
+    o = o or (edit or {}).get('output') or (style or {}).get('output') or {}
+    w, h = int(o.get('width') or TL_W), int(o.get('height') or TL_H)
+    if w % TL_W or h % TL_H or w // TL_W != h // TL_H:
+        raise GateError(f'output {w}x{h} must be a whole multiple of {TL_W}x{TL_H} (1x or 2x)')
+    return w, h, w // TL_W
 LOCK_MAX_AGE_S = 4 * 3600
 DI_PER_STOP = 0.07329          # DaVinci Intermediate code per stop (vignette gain math)
 GRADE_DEFAULTS = {'camera_input': None, 'lut_resolve': None, 'vignette': 0.035, 'voice_gain_db': 4.0,
@@ -156,6 +186,7 @@ def load_module(name, path):
     return mod
 
 
+@functools.cache
 def cut_check():
     return load_module('cut_check', CUT_CHECK)
 
@@ -212,6 +243,7 @@ def probe(path):
         disp = [h, w] if abs(rot) % 180 == 90 else [w, h]
         out.update({'width': w, 'height': h, 'rotation': rot, 'display': disp, 'fps': round(fps, 5),
                     'vcodec': v.get('codec_name'), 'pix_fmt': v.get('pix_fmt'),
+                    'color_range': v.get('color_range'), 'color_space': v.get('color_space'),
                     'transfer': v.get('color_transfer'), 'tagged_input': tagged_input(v.get('color_transfer'))})
     if a:
         out.update({'audio_rate': int(a.get('sample_rate') or 0), 'audio_ch': a.get('channels'),
@@ -371,16 +403,13 @@ def phrases(words, gap=0.25, max_len=12.0):
     return [[round(a, 2), round(b, 2), t, lo] for a, b, t, lo in out]
 
 
-def valleys(path, min_s=0.12):
-    """Quiet runs >= min_s on the 48 kHz full band AND the >2.5 kHz band (cut_check's quiet map)."""
-    import numpy as np
+def valleys(path, min_s=0.12, cache=None):
+    """Quiet runs >= min_s on both bands, with the full-band RMS in dB."""
     cc = cut_check()
     try:
-        a = cc.decode(str(path))
+        q, _, power = cc.audio_maps(path, cache)
     except subprocess.CalledProcessError:
         return []
-    q = cc.quiet_map(a)
-    w = int(cc.WIN * cc.SR)
     need = int(round(min_s / cc.WIN))
     out, i, n = [], 0, len(q)
     while i < n:
@@ -391,8 +420,7 @@ def valleys(path, min_s=0.12):
         while j < n and q[j]:
             j += 1
         if j - i >= need:
-            seg = a[i * w:j * w]
-            db = 20 * math.log10(float(np.sqrt((seg * seg).mean())) + 1e-9)
+            db = 20 * math.log10(math.sqrt(power[i:j].mean()) + 1e-9)
             out.append([round(i * cc.WIN, 2), round(j * cc.WIN, 2), round(db)])
         i = j
     return out
@@ -428,6 +456,15 @@ def cmd_prep(a):
     work = Path(a.work).resolve()
     (work / 'sheets').mkdir(parents=True, exist_ok=True)
     style = load_json(a.style) if a.style else {}
+    takes = None
+    if a.takes:
+        try:
+            takes = load_json(a.takes)
+        except (OSError, ValueError) as e:
+            raise GateError(f'--takes: {e}') from e
+        if not isinstance(takes, dict) or not (isinstance(takes.get('topics'), list)
+                                               or ('stem' in takes and 'judge' in takes)):
+            raise GateError('--takes needs topics.json or a .take.json from take-check')
     footage = [Path(f).resolve() for f in a.footage]
     for f in footage:
         if not f.exists():
@@ -445,7 +482,7 @@ def cmd_prep(a):
             words = transcribe(f, work, a.model, a.language)
             src, transcribed = ('transcribed', transcribed + 1) if words else (None, transcribed)
         ph = phrases(load_words(words)) if words else []
-        vl = valleys(f) if (ph and pr.get('audio_rate')) else []
+        vl = valleys(f, cache=make_cache(work)) if (ph and pr.get('audio_rate')) else []
         sheet = work / 'sheets' / f'{f.stem}.jpg'
         dur = pr['duration']
         k = 16 if dur > 4 else max(4, int(dur * 3))
@@ -463,7 +500,7 @@ def cmd_prep(a):
             'note': str(Path(a.note).resolve()) if a.note else None, 'brief': brief, 'cover_line': cover,
             'clips': clips, 'made': dt.datetime.now().isoformat(timespec='seconds')}
     write_json(work / 'prep.json', prep)
-    md = prep_markdown(prep, style)
+    md = prep_markdown(prep, style, takes)
     (work / 'prep.md').write_text(md)
     tok = len(md) // 4
     log(f'prep: {len(clips)} clips, {sum(1 for c in clips.values() if c["words"])} with words '
@@ -477,7 +514,7 @@ def cmd_prep(a):
     return 0
 
 
-def prep_markdown(prep, style):
+def prep_markdown(prep, style, takes=None):
     g = ((style.get('resolve') or {}).get('grade') or {})
     cap, cov = style.get('captions') or {}, style.get('cover') or {}
     L = [f"# Prep: {Path(prep['work']).name}", '']
@@ -499,8 +536,8 @@ def prep_markdown(prep, style):
                  f"banned-words list: {'yes' if (style.get('qa') or {}).get('banned_words_file') else 'no'}."
                  f"{over}")
     L += ['Times are source seconds (frame = s x fps). `~` lines are silence valleys on the 48 kHz full band',
-          'AND the >2.5 kHz band, >= 120 ms, as `start-end (dB)`: the only safe audio edges (edit-craft',
-          'rule 4). An in-edge may move only earlier, an out-edge only later. `?` = low-confidence words',
+          'AND the >2.5 kHz band, >= 120 ms, as `start-end (dB)`. Build also finds dips in room noise',
+          '(edit-craft #4). In-edges may move only earlier, out-edges only later. `?` = low-confidence words',
           '(whisper invents words on quiet B-roll). Read each sheet image before choosing shots.', '']
     if prep.get('brief') or prep.get('cover_line'):
         L += ['## Brief (from the content note, verbatim)', '']
@@ -508,6 +545,35 @@ def prep_markdown(prep, style):
             L += [prep['brief'], '']
         if prep.get('cover_line'):
             L += [prep['cover_line'], '']
+    if takes is not None:
+        # Match exact sources first. Camera stems can repeat across shoots.
+        sources, stems = {}, {}
+        for cid, c in prep['clips'].items():
+            sources[c['path']] = cid
+            if c['words']:
+                sources[c['words']] = cid
+            stems.setdefault(Path(c['name']).stem, []).append(cid)
+        if 'topics' in takes:
+            windows = (w for t in takes['topics'] for w in [t['best'], *t['other_attempts']])
+        else:
+            windows = (takes['judge'] or {}).get('windows', [])
+        rows = []
+        for w in windows:
+            video = w.get('video') or (takes.get('video') or {}).get('path')
+            words = w.get('input') or takes.get('input')
+            cid = sources.get(video) or sources.get(words)
+            if not cid and not video:
+                matches = stems.get(Path(words).stem if words else w.get('take', takes.get('stem')), [])
+                if len(matches) == 1:
+                    cid = matches[0]
+            if cid:
+                label = 'best' if w.get('topic_best') else 'retake'
+                if not w.get('judged', True):
+                    label = 'unjudged'
+                elif 'topic_best' not in w:
+                    label = 'window'
+                rows.append(f"- {w.get('topic') or w['idea']}: {cid} [{w['in']:.2f}-{w['out']:.2f}] ({label})")
+        L += ['## Topics', '', *(rows or ['No matching windows.']), '']
     L += ['## Clips', '']
     for cid, c in prep['clips'].items():
         L += [f"### {cid}: {c['name']}", f"`{c['path']}`", probe_line(c)]
@@ -545,7 +611,7 @@ def prep_markdown(prep, style):
 
 # ---------------------------------------------------------------- edit.json -> plan
 
-FRAME_EPS = 2e-3      # edit.json keeps 4 decimals; without this every rebuild moved an edge one more frame
+FRAME_EPS = 2e-3      # tolerate legacy four-decimal edge times
 
 
 def fl(x):
@@ -554,6 +620,28 @@ def fl(x):
 
 def ce(x):
     return int(math.ceil(x - FRAME_EPS))
+
+
+IMAGE_EXT = {'.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff'}
+
+
+def photo_clip(c, cid, p, base):
+    """The push speed depends on the clip length. Give each punch its own motion, not the longest one's."""
+    dur = ((float(p['src_in_s']) if 'src_in_s' in p else int(p.get('src_in', 0)) / 30)
+           + (float(p['dur_s']) if 'dur_s' in p else int(p['len']) / 30) + 0.5)
+    opts = [str(dur), ','.join(map(str, c.get('focus', [0.5, 0.45]))), str(c.get('push', 1.06)), c.get('move', 'in')]
+    out = make_cache(base) / 'photos' / f"{Path(c['path']).stem[:40]}-{sha([file_sha(c['path']), opts], 8)}.mp4"
+    if not out.exists():
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(f'{out.stem}.part{os.getpid()}.mp4')
+        try:
+            run([py(), STILLS, '--image', c['path'], '--output', tmp, '--dur', opts[0], '--focus', opts[1],
+                 '--zoom', opts[2], '--direction', opts[3]])
+        except subprocess.CalledProcessError as e:
+            tmp.unlink(missing_ok=True)
+            raise GateError(f'photo {cid}: stills-to-broll.py failed: {e.stderr}')
+        tmp.replace(out)
+    return str(out)
 
 
 def normalize(edit, edit_path, style=None, probes=None):
@@ -573,6 +661,10 @@ def normalize(edit, edit_path, style=None, probes=None):
         clips[cid] = c
     probes = probes if probes is not None else {}
     for cid, c in clips.items():
+        if Path(c['path']).suffix.lower() in IMAGE_EXT and Path(c['path']).exists():
+            photos = {p.get('k') or f'P{i + 1}': photo_clip(c, cid, p, base)
+                      for i, p in enumerate(edit.get('punches') or []) if p.get('clip') == cid}
+            c.update(image=c['path'], photos=photos, path=next(iter(photos.values()), c['path']), input='Rec.709 Gamma 2.4')
         if cid not in probes:
             if not Path(c['path']).exists():
                 raise GateError(f'clip {cid} not found: {c["path"]}')
@@ -600,6 +692,8 @@ def normalize(edit, edit_path, style=None, probes=None):
     spine, rec = [], 0
     fade_default = int(edit.get('audio_fade_frames', 0))
     exceptions = edit.get('edge_exceptions') or {}
+    if not isinstance(exceptions, dict):
+        raise GateError('edge_exceptions: give {"K1 in": "reason"}')
     for i, s in enumerate(edit['spine']):
         k = s.get('k') or f'K{i + 1}'
         cid = s.get('clip')
@@ -616,15 +710,10 @@ def normalize(edit, edit_path, style=None, probes=None):
         zdef = base_zoom * tight if framing in ('tight', 'punch', 'close-punch') else base_zoom
         zoom, pan, tilt = transform(s, cid, zdef)
         fades = list(s.get('fades') or [fade_default, fade_default])
-        if 'fades' not in s:
-            if f'{k} in' in exceptions:
-                fades[0] = max(fades[0], 1)
-            if f'{k} out' in exceptions:
-                fades[1] = max(fades[1], 1)
         spine.append({'k': k, 'clip': cid, 'cam': s.get('cam', cid), 'framing': framing,
                       'src_in': a, 'src_out': b, 'rec_in': rec, 'rec_out': rec + b - a,
                       'zoom': zoom, 'pan': pan, 'tilt': tilt, 'rotation': float(s.get('rotation', rotation)),
-                      'gain_db': s.get('gain_db'), 'fades': fades, 'grade': s.get('grade')})
+                      'gain_db': s.get('gain_db'), 'fades': fades, 'explicit_fades': 'fades' in s, 'grade': s.get('grade')})
         rec += b - a
     total = rec
     # A join that continues the same source (a framing change only) is not an audio edge.
@@ -666,7 +755,7 @@ def normalize(edit, edit_path, style=None, probes=None):
         punches.append({'k': k, 'clip': cid, 'src_in': src_in, 'len_src': n_src, 'at': at, 'len': n_tl,
                         'zoom': zoom, 'pan': pan, 'tilt': tilt, 'rotation': float(p.get('rotation', rotation)),
                         'shows': p.get('shows', ''), 'line': p.get('line', ''), 'kind': p.get('kind', 'clip'),
-                        'grade': p.get('grade')})
+                        'grade': p.get('grade'), 'pip': pip_corner(k, p.get('pip'))})
     punches.sort(key=lambda x: x['at'])
     for x, y in zip(punches, punches[1:]):
         if y['at'] < x['at'] + x['len']:
@@ -675,13 +764,69 @@ def normalize(edit, edit_path, style=None, probes=None):
     if len(set(ids)) != len(ids):
         raise GateError('spine and punch k names must be unique')
     hook = (edit.get('hook') or {}).get('k')
-    return {'fps': fps, 'clips': clips, 'probes': probes, 'spine': spine, 'punches': punches,
+    pip_cfg = {**PIP_DEFAULTS, **(edit.get('pip') or {})}
+    return {'fps': fps, 'clips': clips, 'probes': probes, 'spine': spine, 'punches': punches, 'pip_cfg': pip_cfg,
+            'pips': pip_items(spine, punches, probes, pip_cfg),
             'total': total, 'base_zoom': base_zoom, 'hook': hook,
             'min_aroll_s': float(edit.get('min_aroll_s', 3.0)), 'exceptions': exceptions,
             'continuous': continuous,
             'cover_text': edit.get('cover_text', ''),
             'platforms': edit.get('platforms') or style.get('platforms') or ['instagram_reels', 'youtube_shorts'],
             'lead_frames': int(edit.get('lead_frames', 4)), 'tail_frames': int(edit.get('tail_frames', 3))}
+
+
+PIP_DEFAULTS = {'w': 252, 'h': 448, 'margin': 30, 'top': 90, 'view_w': 1080, 'focus_px': [540, 960]}  # whole frame, over status + nav bar
+
+
+def pip_corner(k, v):
+    if v in (None, False):
+        return None
+    v = 'tr' if v is True else v
+    if v not in ('tl', 'tr'):
+        raise GateError(f'punch {k}: pip must be "tl" or "tr", not {v!r}')
+    return v
+
+
+def pip_items(spine, punches, probes, cfg):
+    """V3 items for the corner box: the spine picture under each pip punch, one item per spine
+    segment it overlaps, with zoom/pan/tilt and Resolve crop values that show the box's view of
+    that segment's own framing."""
+    w, h, m, top = (float(cfg[x]) for x in ('w', 'h', 'margin', 'top'))
+    vw = float(cfg['view_w'])
+    vh = vw * h / w
+    fx, fy = (float(x) for x in cfg['focus_px'])
+    x0 = min(max(fx - vw / 2, 0.0), TL_W - vw)
+    y0 = min(max(fy - vh / 2, 0.0), TL_H - vh)
+    out = []
+    for p in punches:
+        if not p['pip']:
+            continue
+        bx = m + w / 2 if p['pip'] == 'tl' else TL_W - m - w / 2
+        by = top + h / 2
+        for s in spine:
+            a, b = max(p['at'], s['rec_in']), min(p['at'] + p['len'], s['rec_out'])
+            if b <= a:
+                continue
+            pr = probes[s['clip']]
+            dw, dh = pr.get('display') or [TL_W, TL_H]
+            fit = min(TL_W / dw, TL_H / dh)
+            iw, ih = dw * fit, dh * fit                  # image size at zoom 1, timeline pixels
+            px, ty = iw / TL_W, ih / TL_H                # pixels per Pan / Tilt unit
+            z, cx, cy = s['zoom'], TL_W / 2 + s['pan'] * px, TL_H / 2 - s['tilt'] * ty
+            u0, u1 = max((x0 - cx) / z, -iw / 2), min((x0 + vw - cx) / z, iw / 2)
+            v0, v1 = max((y0 - cy) / z, -ih / 2), min((y0 + vh - cy) / z, ih / 2)
+            zp = z * w / vw
+            uc, vc = (u0 + u1) / 2, (v0 + v1) / 2
+            crop = {'CropLeft': u0 + iw / 2, 'CropRight': iw / 2 - u1, 'CropTop': v0 + ih / 2, 'CropBottom': ih / 2 - v1}
+            if pr.get('rotation') == 90:                 # measured (Resolve 21.1): top/bottom swap on a 90-degree flagged clip
+                crop['CropTop'], crop['CropBottom'] = crop['CropBottom'], crop['CropTop']
+            out.append({'k': f"{p['k']}.{s['k']}", 'punch': p['k'], 'seg': s['k'], 'clip': s['clip'],
+                        'src_in': s['src_in'] + a - s['rec_in'], 'at': a, 'len': b - a, 'corner': p['pip'],
+                        'zoom': round(zp, 4), 'pan': round((bx - TL_W / 2 - zp * uc) / px, 2),
+                        'tilt': round((TL_H / 2 + zp * vc - by) / ty, 2), 'rotation': s['rotation'],
+                        'crop': {k: round(max(v, 0.0), 2) for k, v in crop.items()},
+                        'box': [round(bx - w / 2), round(by - h / 2), round(bx + w / 2), round(by + h / 2)]})
+    return out
 
 
 def relayout(plan):
@@ -702,112 +847,184 @@ def cut_plan(plan):
                          for p in plan['punches']]}
 
 
-EDGE_RE = re.compile(r'\b(in|out)\s+(-?[\d.]+)\s+(ok|-> ([\d.]+)|NO CLEAN EDGE)')
-
-
-def settle_waived(plan, max_move=0.40):
-    """edge_exceptions waives "no silence here", never a whole word: put each waived edge in the dip
-    between the two words. (2026-12-15: an editor waived every edge of a reel at the transcript's
-    word times, and the last word and five others lost their ends.)"""
-    cc, fps, levels, moved = cut_check(), plan['fps'], {}, []
-    for s in plan['spine']:
-        src = plan['clips'][s['clip']].get('audio') or plan['clips'][s['clip']]['path']
-        for side, sign in (('in', -1), ('out', 1)):
-            name = f"{s['k']} {side}"
-            if name not in plan['exceptions'] or name in plan['continuous']:
-                continue
-            if src not in levels:
-                try:
-                    levels[src] = cc.loudness(cc.decode(src))
-                except subprocess.CalledProcessError:
-                    raise GateError(f'gate edges: cannot decode audio ({src})')
-            old = s['src_' + side]
-            t = cc.word_gap(levels[src], old / fps, sign, max_move)
-            new = fl(t * fps) if side == 'in' else ce(t * fps)
-            # Rounding to frames may touch the next sound by part of a frame; the 1-frame fade covers it.
-            if (new - old) * sign > 0:
-                s['src_' + side] = new
-                moved.append(f'{name} {old / fps:.2f}->{new / fps:.2f}')
-    for x, y in zip(plan['spine'], plan['spine'][1:]):
-        if x['clip'] == y['clip'] and f"{x['k']} out" not in plan['continuous'] \
-                and y['src_in'] < x['src_out'] <= y['src_in'] + round(fps):
-            raise GateError(f"gate edges: {x['k']}/{y['k']} overlap once their words are whole; move the cut, or "
-                            'make the join meet (one continuous take with a framing change)')
-    return moved
-
-
-def run_gates(plan, cache, max_move=0.40):
-    """cut_check edges --fix (moves written into the plan, punches kept on their source moment),
-    then cut_check aroll. Returns a record; raises GateError on a failing gate."""
+def run_gates(plan, cache, max_move=0.40, settled=None):
+    """Place edges, keep punches on their source moment, then check A-roll."""
     cc = cut_check()
     fps = plan['fps']
-    anchors = []
-    for p in plan['punches']:
-        seg = next(s for s in plan['spine'] if s['rec_in'] <= p['at'] < s['rec_out'])
-        anchors.append((seg['k'], seg['src_in'] + p['at'] - seg['rec_in']))
-    moved, last = settle_waived(plan, max_move), ''
-    relayout(plan)
-    cache.mkdir(parents=True, exist_ok=True)
-    tmp = cache / 'cut.json'
-    for _ in range(3):
-        cp = cut_plan(plan)
-        write_json(tmp, cp)
-        try:
-            _code, last = capture(cc.check_edges, cp, str(tmp), True, max_move)
-        except subprocess.CalledProcessError as e:
-            raise GateError(f'gate edges: cannot decode audio ({e.cmd[-2] if e.cmd else ""})')
-        fixed = load_json(tmp)['spine']
-        changed = False
-        for s, f in zip(plan['spine'], fixed):
-            for side in ('in', 'out'):
-                if f'{s["k"]} {side}' in plan['exceptions'] or f'{s["k"]} {side}' in plan['continuous']:
-                    continue
-                new = fl(f[side] * fps) if side == 'in' else ce(f[side] * fps)
-                key = 'src_' + side
-                if new != s[key]:
-                    moved.append(f"{s['k']} {side} {s[key] / fps:.2f}->{new / fps:.2f}")
-                    s[key] = new
-                    changed = True
-        if not changed:
-            break
-        relayout(plan)
-    relayout(plan)
-    by_k = {s['k']: s for s in plan['spine']}
-    for p, (k, src_t) in zip(plan['punches'], anchors):
-        s = by_k[k]
-        p['at'] = max(0, min(plan['total'] - p['len'], s['rec_in'] + src_t - s['src_in']))
-    cp = cut_plan(plan)
-    write_json(tmp, cp)
-    _code, last = capture(cc.check_edges, cp, str(tmp), False, max_move)
-    bad = []
-    for ln in last.splitlines():
-        m = re.match(r'K(\d+)', ln)
-        if not m:
+    def anchor(f):
+        # On a cut (give or take 2 frames) a picture's end goes with the cut. Elsewhere it stays on its word.
+        near = min(plan['spine'], key=lambda s: min(abs(f - s['rec_in']), abs(f - s['rec_out'])))
+        edge = min(('rec_in', 'rec_out'), key=lambda e: abs(f - near[e]))
+        if abs(f - near[edge]) <= 2:
+            return near['k'], edge, f - near[edge]
+        seg = next(s for s in plan['spine'] if s['rec_in'] <= f < s['rec_out'])
+        return seg['k'], None, seg['src_in'] + f - seg['rec_in']
+
+    anchors = [(anchor(p['at']), anchor(p['at'] + p['len'])) for p in plan['punches']]
+    counts = {'silence': 0, 'dip': 0, 'waived': 0}
+    settled = settled or {}
+    edge_kinds = {}
+    unused = set(plan['exceptions'])
+    moved, bad = [], []
+    asked = {s['k']: (s['src_in'], s['src_out']) for s in plan['spine']}
+    for s in plan['spine']:
+        sides = [side for side in ('in', 'out') if f"{s['k']} {side}" not in plan['continuous']]
+        if not sides:
             continue
-        k = plan['spine'][int(m.group(1)) - 1]['k']
-        for side, _t, status, _to in EDGE_RE.findall(ln):
-            if status != 'ok' and f'{k} {side}' not in plan['exceptions'] \
-                    and f'{k} {side}' not in plan['continuous']:
-                bad.append(f'{k} {side}: ' + ('no clean edge (move the cut to a pause; only if two words run '
-                                               'together, add this one edge to edge_exceptions)' if status.startswith('NO') else f'wants {status}'))
+        # Reuse the classification as well as the frame. A second search could select
+        # a different dip and alter a cut that was already reviewed.
+        pending = [side for side in sides if f"{s['k']} {side}" not in settled]
+        if pending:
+            clip = plan['clips'][s['clip']]
+            src = clip.get('audio') or clip['path']
+            try:
+                q, level, _ = cc.audio_maps(src, cache)
+            except (OSError, subprocess.CalledProcessError) as e:
+                raise GateError(f'gate edges: cannot decode audio ({src})') from e
+            edges = cc.segment_edges(q, level, s['src_in'] / fps, s['src_out'] / fps, pending, max_move, fps)
+        for side in sides:
+            name = f"{s['k']} {side}"
+            if name in settled:
+                kind = settled[name]
+            else:
+                kind, t = edges[side]
+            if kind in ('waived', 'run-together'):
+                if name not in plan['exceptions']:
+                    bad.append(f'{name}: no silence or clear dip; move the cut to a pause or, only if the words '
+                               'run together, add this edge to edge_exceptions')
+                    continue
+                unused.discard(name)
+                kind = 'waived'
+            edge_kinds[name] = kind
+            counts[kind] = counts.get(kind, 0) + 1
+            if kind in ('dip', 'waived') and not s['explicit_fades']:
+                i = 0 if side == 'in' else 1
+                s['fades'][i] = max(1, s['fades'][i])
+            if name in settled:
+                continue
+            key = 'src_' + side
+            old = s[key]
+            new = fl(t * fps) if side == 'in' else ce(t * fps)
+            if new != old:
+                s[key] = new
+                moved.append(f'{name} {old / fps:.2f}->{new / fps:.2f} ({kind})')
     if bad:
         raise GateError('gate edges: ' + '; '.join(bad))
+    for x, y in zip(plan['spine'], plan['spine'][1:]):
+        if x['clip'] != y['clip'] or f"{x['k']} out" in plan['continuous'] \
+                or not y['src_in'] < x['src_out'] <= y['src_in'] + round(fps):
+            continue
+        gap = asked[y['k']][0] - asked[x['k']][1]
+        if not 0 <= gap <= 0.3 * fps:
+            raise GateError(f"gate edges: {x['k']}/{y['k']} overlap once their words are whole; move the cut, or "
+                            'make the join meet (one continuous take with a framing change)')
+        # Both edges went to the same breath, so no word lies between them: let the take run on.
+        if f"{x['k']} out" in settled:
+            y['src_in'] = x['src_out']
+        else:
+            x['src_out'] = y['src_in']
+        for seg, side, i in ((x, 'out', 1), (y, 'in', 0)):
+            name = f"{seg['k']} {side}"
+            plan['continuous'].add(name)
+            plan.setdefault('met', set()).add(name)
+            counts[edge_kinds.pop(name)] -= 1
+            seg['fades'][i] = 0
+        moved.append(f"{x['k']}/{y['k']} meet at {y['src_in'] / fps:.2f} (no word between them)")
+    relayout(plan)
+    by_k = {s['k']: s for s in plan['spine']}
+    free = 0
+    for p, ends in zip(plan['punches'], anchors):
+        a, b = (by_k[k][edge] + d if edge else by_k[k]['rec_in'] + d - by_k[k]['src_in'] for k, edge, d in ends)
+        k, edge, _ = ends[0]
+        first = plan['spine'].index(by_k[k]) + (edge == 'rec_out')              # the cut that starts there
+        opened = plan['spine'][first] if edge and first < len(plan['spine']) else None
+        head = asked[opened['k']][0] - opened['src_in'] if opened else 0
+        stretch_punch(plan, p, max(free, a), min(plan['total'], b), head)
+        free = p['at'] + p['len']
+    snap_pip_punches(plan)
+    for p in plan['punches']:
+        if p.get('snapped'):             # the same rounding as normalize, so the stored plan reads back the same
+            p['len_src'] = round(p['len'] * (plan['probes'][p['clip']].get('fps') or fps) / fps)
+    cp = cut_plan(plan)
+    write_json(cache / 'cut.json', cp)
     code, out = capture(cc.check_aroll, cp)
     if code:
         raise GateError('gate aroll: ' + ' | '.join(ln for ln in out.splitlines() if ln.startswith('FAIL')))
-    return {'edges': 'ok' + (f' ({len(plan["exceptions"])} exceptions)' if plan['exceptions'] else ''),
-            'moved': moved, 'aroll': out.strip()}
+    summary = ', '.join(f'{n} {kind}' for kind, n in counts.items())
+    if unused:
+        summary += '; unused edge_exceptions: ' + ', '.join(sorted(unused))
+    return {'edges': f'ok ({summary})', 'edge_counts': counts, 'unused_exceptions': sorted(unused),
+            'moved': moved, 'edge_kinds': edge_kinds, 'aroll': out.strip()}
+
+
+def settle(plan, edit, edit_path, style, cache, settled, save=True):
+    """Run the gates. A photo's slow push is made for one length, so make it again when its cut moved."""
+    gates = run_gates(plan, cache, settled=settled)
+    if save and any(p.get('snapped') and plan['clips'][p['clip']].get('image') for p in plan['punches']):
+        write_back(edit, edit_path, plan)
+        plan = normalize(edit, edit_path, style)
+        gates = {**run_gates(plan, cache, settled=gates['edge_kinds']), 'moved': gates['moved']}
+    return plan, gates
+
+
+def stretch_punch(plan, p, a, b, head):
+    """Keep a picture over the same words when the cuts around it moved: no sliver of speaker at its
+    ends. The new frames come from its own source: `head` of them at the start, the rest at the end."""
+    p['at'] = max(0, min(a, plan['total'] - p['len']))
+    if b <= a or b - a == p['len']:
+        return
+    r = p['len_src'] / p['len']
+    n, src = round((b - a) * r), p['src_in']
+    if not plan['clips'][p['clip']].get('image'):
+        src = max(0, src - round(head * r))
+        probe = plan['probes'].get(p['clip']) or {}
+        if probe.get('duration'):
+            src = min(src, math.floor(probe['duration'] * (probe.get('fps') or plan['fps'])) - n)
+        if src < 0:
+            return                       # the clip has no more frames: the A-roll check says if it matters
+    p.update(at=a, len=b - a, src_in=src, len_src=n, snapped=True)
+
+
+def snap_pip_punches(plan, tol=6):
+    """A corner-box punch is planned to fill its segment. Rounding and moved edges leave a frame or a
+    few of speaker between two of them, which the A-roll gate (rightly) calls a flash: snap a pip punch
+    edge that lies within tol frames of its segment's edge onto it, moving the source with it."""
+    for p in plan['punches']:
+        if not p.get('pip'):
+            continue
+        a, b = p['at'], p['at'] + p['len']
+        lo = max([q['at'] + q['len'] for q in plan['punches'] if q is not p and q['at'] < a], default=0)
+        hi = min([q['at'] for q in plan['punches'] if q is not p and q['at'] > a], default=plan['spine'][-1]['rec_out'])
+        s = max(plan['spine'], key=lambda x: min(b, x['rec_out']) - max(a, x['rec_in']))
+        r = p['len_src'] / p['len']
+        d0 = p['at'] - s['rec_in']
+        if -tol <= d0 <= tol and d0 and p['src_in'] - round(d0 * r) >= 0 and s['rec_in'] >= lo:
+            p['at'] -= d0
+            p['len'] += d0
+            p['src_in'] -= round(d0 * r)
+            p['len_src'] += round(d0 * r)
+            p['snapped'] = True
+        d1 = s['rec_out'] - (p['at'] + p['len'])
+        if -tol <= d1 <= tol and d1 and s['rec_out'] <= hi:
+            p['len'] += d1
+            p['len_src'] += round(d1 * r)
+            p['snapped'] = True
 
 
 def write_back(edit, edit_path, plan):
     """Write moved edges and re-anchored punches back into edit.json, in the author's units."""
     fps = plan['fps']
     for s, e in zip(plan['spine'], edit['spine']):
-        for side in ('in', 'out'):
-            if f'{side}_s' in e:
-                e[f'{side}_s'] = round(s['src_' + side] / fps, 4)
+        for side, quantize in (('in', fl), ('out', ce)):
+            name, frame = f"{s['k']} {side}", s['src_' + side]
+            if name in plan.get('continuous', ()) and name not in plan.get('met', ()):
+                continue                 # normalize closes the rounding of a join that met already
+            if frame == (int(e[side]) if side in e else quantize(float(e[side + '_s']) * fps)):
+                continue
+            if side in e:
+                e[side] = frame
             else:
-                e[side] = s['src_' + side]
+                e[side + '_s'] = round(frame / fps, 6)
     by_k = {p['k']: p for p in plan['punches']}
     for i, e in enumerate(edit.get('punches') or []):
         p = by_k.get(e.get('k') or f'P{i + 1}')
@@ -817,6 +1034,16 @@ def write_back(edit, edit_path, plan):
             e['at_s'] = round(p['at'] / fps, 4)
         else:
             e['at'] = p['at']
+        if p.pop('snapped', False):                          # its source and length moved with it
+            if 'src_in' in e:
+                e['src_in'] = p['src_in']
+            else:
+                e['src_in_s'] = round(p['src_in'] / (plan['probes'][p['clip']].get('fps') or fps), 6)
+            if 'len' in e and round(p['len_src'] * fps / (plan['probes'][p['clip']].get('fps') or fps)) == p['len']:
+                e['len'] = p['len_src']
+            else:                                            # no whole source frame count gives this length
+                e.pop('len', None)
+                e['dur_s'] = round(p['len'] / fps, 4)
     write_json(edit_path, edit)
 
 
@@ -830,7 +1057,7 @@ def clip_words(plan, cid, work):
     return w
 
 
-def graphics(plan, style, style_path, work, cache, dry=False):
+def graphics(plan, style, style_path, work, cache, dry=False, scale=1, stills_only=False):
     """house_graphics.py on a derived edit (several spine clips become one virtual source)."""
     fps = plan['fps']
     cids = []
@@ -846,6 +1073,7 @@ def graphics(plan, style, style_path, work, cache, dry=False):
               'words': {c: file_sha(w) for c, w in words.items()},
               'style': {k: style.get(k) for k in ('captions', 'cover', 'platforms')},
               'shadow': (style.get('resolve') or {}).get('cover_shadow'), 'scrim': (style.get('resolve') or {}).get('cover_scrim'),
+              'scale': scale, 'stills_only': stills_only,
               'code': [file_sha(HOUSE_GRAPHICS), file_sha(FINISH)]}   # finish-reel.py groups the cues
     for f in ((style.get('captions') or {}).get('font'), (style.get('cover') or {}).get('font')):
         if f and Path(f).exists():
@@ -853,9 +1081,11 @@ def graphics(plan, style, style_path, work, cache, dry=False):
     key = sha(key_in)
     out = cache / f'graphics-{key}'
     rec = {'dir': str(out), 'key': key, 'cover_frames': round(cover_s * fps),
-           'captions_mov': str(out / 'captions.mov'), 'cover_mov': str(out / 'cover.mov'),
-           'ass': str(out / 'captions.ass'), 'srt': str(out / 'captions.srt')}
-    if (out / 'captions.mov').exists() and (out / 'cover.mov').exists():
+           'ass': str(out / 'captions.ass'), 'srt': str(out / 'captions.srt'), 'cover_png': str(out / 'cover.png')}
+    if not stills_only:
+        rec.update(captions_mov=str(out / 'captions.mov'), cover_mov=str(out / 'cover.mov'))
+    if (out / 'complete').exists() and all(Path(rec[k]).is_file() for k in
+                                        ('ass', 'srt', 'cover_png', 'captions_mov', 'cover_mov') if k in rec):
         rec['cached'] = True
         return rec
     out.mkdir(parents=True, exist_ok=True)
@@ -872,13 +1102,16 @@ def graphics(plan, style, style_path, work, cache, dry=False):
         write_json(transcript, {'segments': [{'words': merged}]})
     hg = {'transcript': transcript, 'cover_text': plan['cover_text'], 'fps': fps, 'audio_ranges': ranges,
           'duration_frames': plan['total'], 'platforms': plan['platforms'],
-          'lead_frames': plan['lead_frames'], 'tail_frames': plan['tail_frames']}
+          'lead_frames': plan['lead_frames'], 'tail_frames': plan['tail_frames'], 'output_scale': scale,
+          'stills_only': stills_only}
+    (out / 'complete').unlink(missing_ok=True)
     write_json(out / 'edit-graphics.json', hg)
     try:
         r = run([py(), HOUSE_GRAPHICS, out / 'edit-graphics.json', out, '--style', style_path])
     except subprocess.CalledProcessError as e:
         shutil.rmtree(out, ignore_errors=True)
         raise GateError(f'graphics: house_graphics.py failed: {e.stderr}')
+    (out / 'complete').touch()
     rec['cues'] = sum(1 for ln in r.stdout.splitlines() if re.match(r'\s*\d+\.\d+-\s*\d', ln))
     rec['cached'] = False
     return rec
@@ -913,38 +1146,64 @@ def item_at(plan, f):
     raise GateError(f'still frame {f} is outside the timeline')
 
 
+def ungraded(edit, plan, it, shot):
+    """Drawn as it is: a shot with look none (screen recordings), and a photo."""
+    shots = (edit.get('grade') or {}).get('shots') or {}
+    return (shots.get(shot) or {}).get('look') == 'none' or bool(plan['clips'][it['clip']].get('image'))
+
+
+def clear_frame(plan, it):
+    """A frame near the middle of the item where nothing lies on top of it (None: it is all covered)."""
+    if 'rec_in' not in it:
+        return it['at'] + it['len'] // 2
+    a, spans = it['rec_in'], []
+    for p in plan['punches']:                              # sorted, no overlaps
+        if p['at'] < it['rec_out'] and p['at'] + p['len'] > it['rec_in']:
+            spans.append((a, p['at']))
+            a = p['at'] + p['len']
+    spans.append((a, it['rec_out']))
+    mid = (it['rec_in'] + it['rec_out']) // 2
+    if any(x <= mid < y for x, y in spans):
+        return mid
+    x, y = max(spans, key=lambda s: s[1] - s[0])
+    return (x + y) // 2 if y > x else None
+
+
 def grade_shots(edit, plan):
-    """Shots for grade_solve: {shot: {items, stills {name: rec frame}, faces|match_wall, ...}}."""
-    items = [('spine', s) for s in plan['spine']] + [('punch', p) for p in plan['punches']]
-    shots = (edit.get('grade') or {}).get('shots')
-    auto = not shots
-    if auto:
-        shots = {}
-        for kind, it in items:
-            sh = shots.setdefault(it['clip'], {'items': [], 'kind': kind})
-            sh['items'].append(it['k'])
-            if kind == 'spine':
-                sh['kind'] = 'spine'
-    shots = {k: dict(v) for k, v in shots.items()}
-    owner = {}
-    for kind, it in items:
-        name = it.get('grade') or next((n for n, v in shots.items() if it['k'] in (v.get('items') or [])), None)
-        if name is None and it['clip'] in shots:
-            name = it['clip']
-        if name is None:
-            raise GateError(f"grade: no shot for {it['k']} (add it to a grade.shots.<name>.items)")
-        owner[it['k']] = name
-        shots[name].setdefault('items', [])
-        if it['k'] not in shots[name]['items']:
-            shots[name]['items'].append(it['k'])
-    by_k = {it['k']: it for _, it in items}
+    """Shots for grade_solve: {shot: {items, stills {name: rec frame}, faces|match_wall, ...}}.
+    A shot with only ungraded items has an owner but no solve."""
+    owner = cut_review().owners(edit, plan)
+    authored = (edit.get('grade') or {}).get('shots') or {}
+    auto = not authored
+    shots = {n: {**v, 'items': [k for k in v.get('items') or [] if owner.get(k) == n]} for n, v in authored.items()}
+    by_k = {}
+    for kind, items in (('spine', plan['spine']), ('punch', plan['punches'])):
+        for it in items:
+            k = it['k']
+            by_k[k] = it
+            name = owner[k]
+            if auto and name not in shots:
+                shots[name] = {'items': [], 'kind': kind}
+            if name not in shots:
+                raise GateError(f"grade: no shot for {k} (add it to a grade.shots.<name>.items)")
+            if auto or k not in shots[name]['items']:
+                shots[name]['items'].append(k)
+    refs = {(sh.get('match_wall') or {}).get('ref_shot') for sh in shots.values()}
+    for name in list(shots):
+        its = [by_k[k] for k in shots[name]['items'] if k in by_k]
+        if its and name not in refs and all(ungraded(edit, plan, it, name) for it in its):
+            del shots[name]
     first_face = None
     for name, sh in shots.items():
         if not sh.get('stills'):
-            its = [by_k[k] for k in sh['items']]
+            its = [by_k[k] for k in sh['items'] if not plan['clips'][by_k[k]['clip']].get('image')]
+            talk = [it for it in its if 'rec_in' in it]
+            if talk and all(clear_frame(plan, it) is None for it in talk):
+                raise GateError(f'grade: the speaker of shot {name} is under a picture all the time, so there is no face '
+                                'to set the color from. Put its cuts in the shot of a cut where the speaker shows')
+            its = [it for it in its if clear_frame(plan, it) is not None] or its
             pick = its if len(its) <= 2 else [its[0], its[len(its) // 2]]
-            sh['stills'] = {f'{name}_{i + 1}': (it['rec_in'] + it['rec_out']) // 2 if 'rec_in' in it
-                            else it['at'] + it['len'] // 2 for i, it in enumerate(pick)}
+            sh['stills'] = {f'{name}_{i + 1}': clear_frame(plan, it) for i, it in enumerate(pick)}
         if not sh.get('faces') and not sh.get('match_wall'):
             if sh.get('kind', 'spine') == 'spine' or any(by_k[k] in plan['spine'] for k in sh['items']):
                 sh['faces'] = {n: 'auto' for n in sh['stills']}
@@ -964,7 +1223,9 @@ def grade_shots(edit, plan):
 def still_content(plan, f):
     kind, it, src = item_at(plan, f)
     c = plan['clips'][it['clip']]
-    return [c['path'], src, it['zoom'], it['pan'], it['tilt'], it['rotation'], c.get('input')]
+    st = Path(c['path']).stat() if Path(c['path']).exists() else None
+    return [c['path'], st and [st.st_size, st.st_mtime_ns], src, it['zoom'], it['pan'], it['tilt'], it['rotation'],
+            c.get('input')]
 
 
 # ---------------------------------------------------------------- lock
@@ -1005,14 +1266,21 @@ def apply_cdl_overrides(edit, plan, gr):
     (0.68) turned a sunlit phone A-roll grey and dull (reviewer, 2026-09-29), while the look LUT
     alone kept it right. Set `"solve": true` on the shot to force the solve anyway."""
     shots = (edit.get('grade') or {}).get('shots') or {}
-    by_k = {it['k']: it for it in plan['spine'] + plan['punches']}
+    owner = gr.get('owner') or cut_review().owners(edit, plan)
+    by_shot = {}
+    for it in plan['spine'] + plan['punches']:
+        by_shot.setdefault(owner[it['k']], []).append(it)
     done = []
     for name in list(gr.get('cdl') or {}):
+        if 'kept_passthrough' in gr and name in gr['kept']:
+            # The old shot could mix tagged and untagged clips. Dropping one must not flip this decision.
+            if name in gr['kept_passthrough']:
+                done.append(name)
+            continue
         sh = shots.get(name) or {}
         fixed = sh.get('cdl')
         if fixed is None and not sh.get('solve'):
-            items = [by_k[k] for k in (sh.get('items') or []) if k in by_k] or \
-                    [it for it in by_k.values() if it['clip'] == name]
+            items = by_shot.get(name, [])
             tags = {(plan.get('probes', {}).get(it['clip']) or {}).get('tagged_input')
                     for it in items}
             if items and None not in tags and all(not (plan['clips'][it['clip']].get('input') or '').lower().startswith('canon')
@@ -1144,6 +1412,32 @@ def connect_resolve():
     return r
 
 
+def doctor_mod():
+    return load_module('resolve_doctor', SCRIPTS / 'resolve_doctor.py')
+
+
+def default_route(style):
+    """The business's edit_route, when it names an engine. 'ask' is the editor's question, not ours."""
+    r = ((style or {}).get('edit_route') or {}).get('default')
+    return r if r in ('resolve', 'ffmpeg') else 'resolve'
+
+
+def cmd_doctor(a):
+    d = doctor_mod()
+    rows = d.check(a.style, lock=lock_read())
+    for status, name, detail, fix in rows:
+        log(f'{status:4}  {name}: {detail}' + (f'\n      fix: {fix}' if fix else ''))
+    bad = [r[1] for r in rows if r[0] == 'FAIL']
+    if bad:
+        log('Resolve route: not ready (' + ', '.join(bad) + '). --route ffmpeg builds the same edit.json meanwhile.')
+    elif d.NOT_READY:
+        log(f'Resolve route: {d.NOT_READY} Use --route ffmpeg (same edit.json). With a person at the screen: '
+            '--route resolve --attended')
+    else:
+        log('Resolve route: ready')
+    return 3 if bad or d.NOT_READY else 0
+
+
 class ResolveBackend:
     """Drives Resolve through resolve_ops.py, loaded with the live `resolve` injected as a global
     (the same helpers the MCP route execs). Only a few steps resolve_ops has no helper for are here:
@@ -1194,19 +1488,31 @@ class ResolveBackend:
     def set_clip_input(self, item, space):
         return self.ops['set_clip_input'](self.p, item, space)
 
-    def build_timeline(self, name, spine, punches, zoom, rotation):
+    def build_timeline(self, name, spine, punches, zoom, rotation, pips=()):
         mp = self.p.GetMediaPool()
         old = [self.p.GetTimelineByIndex(i) for i in range(1, (self.p.GetTimelineCount() or 0) + 1)]
         old = [t for t in old if t and t.GetName() == name]
         if old:
             mp.DeleteTimelines(old)
-        self.tl = self.ops['build_timeline'](self.p, name, spine, punches, zoom=zoom, rotation=rotation)
+        self.tl = self.ops['build_timeline'](self.p, name, spine, punches, zoom=zoom, rotation=rotation, pips=pips)
         if not self.tl:
             raise BackendError('timeline was not created')
         n1 = len(self.tl.GetItemListInTrack('video', 1) or [])
         n2 = len(self.tl.GetItemListInTrack('video', 2) or [])
-        if n1 != len(spine) or n2 != len(punches):
-            raise BackendError(f'timeline has V1 {n1}/{len(spine)} and V2 {n2}/{len(punches)} items')
+        n3 = len(self.tl.GetItemListInTrack('video', 3) or []) if pips else 0
+        if n1 != len(spine) or n2 != len(punches) or n3 != len(pips):
+            raise BackendError(f'timeline has V1 {n1}/{len(spine)}, V2 {n2}/{len(punches)} and V3 {n3}/{len(pips)} items')
+        # every item must sit exactly where the plan put it: one frame off is a visible flash
+        t0, rec, want = self.tl.GetStartFrame(), 0, []
+        for _i, a, b in spine:
+            want.append((1, rec, rec + b - a)); rec += b - a
+        want += [(2, x[3], x[3] + x[4]) for x in punches if len(x) > 4]
+        want += [(3, x[3], x[3] + x[4]) for x in pips if len(x) > 4]
+        got = {k: {(it.GetStart() - t0, it.GetEnd() - t0) for it in self.tl.GetItemListInTrack('video', k) or []}
+               for k in (1, 2, 3)}
+        off = [f'V{k} {s}-{e}' for k, s, e in want if (s, e) not in got[k]]
+        if off:
+            raise BackendError('timeline items off plan (would flash): ' + ', '.join(off))
         return self.tl.GetEndFrame() - self.tl.GetStartFrame()
 
     def _item(self, track, idx, kind='video'):
@@ -1216,6 +1522,14 @@ class ResolveBackend:
         it = self._item(track, idx)
         ok = True
         for k, v in (('ZoomX', zoom), ('ZoomY', zoom), ('Pan', pan), ('Tilt', tilt), ('RotationAngle', rotation)):
+            ok &= bool(it.SetProperty(k, float(v)))
+        return ok
+
+    def set_pip(self, idx, zoom, pan, tilt, rotation, crop, box=None):
+        it = self._item(3, idx)
+        ok = True
+        for k, v in (('ZoomX', zoom), ('ZoomY', zoom), ('Pan', pan), ('Tilt', tilt), ('RotationAngle', rotation),
+                     *crop.items()):
             ok &= bool(it.SetProperty(k, float(v)))
         return ok
 
@@ -1250,8 +1564,9 @@ class ResolveBackend:
         mo.ConnectInput('Input', bc)
         return True
 
-    def add_graphics(self, captions_mov, cover_mov, frames, cover_frames):
-        return self.ops['add_graphics'](self.p, self.tl, captions_mov, cover_mov, frames, cover_frames)
+    def add_graphics(self, captions_mov, cover_mov, frames, cover_frames, first_track=3):
+        return self.ops['add_graphics'](self.p, self.tl, captions_mov, cover_mov, frames, cover_frames,
+                                        captions_track=first_track, cover_track=first_track + 1)
 
     def voice_chain(self, gain_db):
         return self.ops['voice_chain'](self.tl, gain_db)
@@ -1265,8 +1580,8 @@ class ResolveBackend:
             ok &= bool(it.SetFades({'FadeIn': int(fades[0]), 'FadeOut': int(fades[1])}))
         return ok
 
-    def render(self, target_dir, name, timeout_s):
-        st = self.ops['render'](self.p, str(target_dir), name, timeout_s=timeout_s)
+    def render(self, target_dir, name, timeout_s, size=(TL_W, TL_H)):
+        st = self.ops['render'](self.p, str(target_dir), name, timeout_s=timeout_s, width=size[0], height=size[1])
         f = Path(target_dir) / f'{name}.mp4'
         if not f.exists():
             raise BackendError(f'render did not write {f} (status {st})')
@@ -1312,14 +1627,18 @@ class FakeBackend:
         self._c('set_clip_input', item=item, space=space)
         return space
 
-    def build_timeline(self, name, spine, punches, zoom, rotation):
+    def build_timeline(self, name, spine, punches, zoom, rotation, pips=()):
         self._c('build_timeline', name=name, spine=[list(x) for x in spine], punches=[list(x) for x in punches],
-                zoom=zoom, rotation=rotation)
+                zoom=zoom, rotation=rotation, **({'pips': [list(x) for x in pips]} if pips else {}))
         self.frames = sum(b - a for _i, a, b in spine)
         return self.frames
 
     def set_transform(self, track, idx, zoom, pan, tilt, rotation):
         self._c('set_transform', track=track, idx=idx, zoom=zoom, pan=pan, tilt=tilt, rotation=rotation)
+        return True
+
+    def set_pip(self, idx, zoom, pan, tilt, rotation, crop, box=None):
+        self._c('set_pip', idx=idx, zoom=zoom, pan=pan, tilt=tilt, rotation=rotation, crop=dict(crop))
         return True
 
     def export_stills(self, frames, out_dir):
@@ -1336,8 +1655,9 @@ class FakeBackend:
                 geom=geom, drx=drx)
         return True
 
-    def add_graphics(self, captions_mov, cover_mov, frames, cover_frames):
-        self._c('add_graphics', captions=captions_mov, cover=cover_mov, frames=frames, cover_frames=cover_frames)
+    def add_graphics(self, captions_mov, cover_mov, frames, cover_frames, first_track=3):
+        self._c('add_graphics', captions=captions_mov, cover=cover_mov, frames=frames, cover_frames=cover_frames,
+                **({'first_track': first_track} if first_track != 3 else {}))
 
     def voice_chain(self, gain_db):
         self._c('voice_chain', gain_db=gain_db)
@@ -1346,8 +1666,8 @@ class FakeBackend:
         self._c('set_audio', idx=idx, gain_db=gain_db, fades=fades)
         return True
 
-    def render(self, target_dir, name, timeout_s):
-        self._c('render', target_dir=str(target_dir), name=name)
+    def render(self, target_dir, name, timeout_s, size=(TL_W, TL_H)):
+        self._c('render', target_dir=str(target_dir), name=name, size=list(size))
         f = Path(target_dir) / f'{name}.mp4'
         if self.render_fn:
             self.render_fn(f, self.frames)
@@ -1468,29 +1788,77 @@ def grade_solve_mod():
     return load_module('grade_solve', SCRIPTS / 'grade_solve.py')
 
 
-def solve_grade(edit, plan, style, style_path, backend, cache, dry):
-    """Stills (cached on what is on screen at each still) + grade_solve (cached on stills + settings)."""
+def solve_grade(edit, plan, style, style_path, backend, cache, dry, previous=None):
+    """Keep reviewed color across a recut. Otherwise cache by still content and solve settings."""
     shots, owner = grade_shots(edit, plan)
+    rec = {'owner': owner, 'stills': {}, 'stills_cached': True, 'solve_cached': True, 'default_match': [],
+           'cameras': {}, 'cdl': {}, 'solved_for': {}, 'kept': []}
+    if not shots:
+        return rec
     g = (style.get('resolve') or {}).get('grade') or {}
-    stills = {n: f for sh in shots.values() for n, f in sh['stills'].items()}
-    content = {n: still_content(plan, f) for n, f in stills.items()}
     cam = g.get('camera_input')
-    cameras = shot_cameras(plan, shots, g)
-    inputs = {cid: clip_space(plan, cid, cam) for cid, c in plan['clips'].items()}
-    skey = sha({'content': content, 'cam': cam, 'inputs': inputs})
-    sdir = cache / f'stills-{skey}'
+    cameras = rec['cameras'] = shot_cameras(plan, shots, g)
+    inputs = {cid: clip_space(plan, cid, cam) for cid in plan['clips']}
     look_file = None
     if g.get('look_profile'):
         lp = Path(style_path).resolve().parents[1] / g['look_profile']
         look_file = file_sha(lp) if lp.exists() else str(lp)
     over = {k: v for k, v in (edit.get('grade') or {}).items() if k != 'shots'}
+    if over.get('look') and Path(over['look']).is_file():
+        look_file = file_sha(over['look'])
     grade_rec = {k: g.get(k) for k in ('look_profile', 'face_ire', 'black_code', 'sat', 'wb_target_709')}
+    if 'pivot' in g:
+        grade_rec['pivot'] = g['pivot']
     if g.get('by_camera'):
         grade_rec['by_camera'] = g['by_camera']
         grade_rec['camera_input'] = cam
-    solve_in = {'skey': skey, 'shots': {n: {k: v for k, v in sh.items() if k != 'items'} for n, sh in shots.items()},
-                'grade': grade_rec, 'look': look_file, 'over': over,
+    settings = {'grade': grade_rec, 'look': look_file, 'over': over,
                 'code': [file_sha(SCRIPTS / 'grade_solve.py'), file_sha(SCRIPTS / 'dwg_look.py')]}
+    # Still positions, face boxes and wall references follow the cuts when apply drops a line.
+    # An editor's subsequent changes to those same fields are explicit requests to solve again.
+    previous = previous or {}
+    by_k = {it['k']: it['clip'] for it in plan['spine'] + plan['punches']}
+    entries = (edit.get('grade') or {}).get('shots') or {}
+    common = sha(settings)
+    kept = {}
+    for n, sh in shots.items():
+        clips = []
+        for k in sh['items']:
+            cid = by_k[k]
+            pair = [plan['clips'][cid]['path'], inputs[cid]]
+            if pair not in clips:
+                clips.append(pair)
+        overrides = {k: v for k, v in entries.get(n, {}).items()
+                     if k not in ('items', 'stills', 'faces', 'match_wall', 'kind')}
+        key = sha([common, overrides])
+        old = previous.get('solved_for', {}).get(n, {})
+        if (n in previous.get('cdl', {}) and n not in previous.get('edited', ())
+                and old.get('settings') == key and all(c in old['clips'] for c in clips)):
+            kept[n] = previous['cdl'][n]
+            rec['solved_for'][n] = old
+        else:
+            rec['solved_for'][n] = {'clips': clips, 'settings': key}
+    if kept:
+        rec['kept'] = list(kept)
+        rec['cdl'] = kept
+        if 'passthrough' in previous:
+            rec['kept_passthrough'] = [n for n in kept if n in previous['passthrough']]
+        if len(kept) == len(shots):
+            return rec
+        # The wall solver needs a fresh reference still and its solve. Discard that temporary
+        # reference CDL afterwards: the retained shot itself must render with the reviewed one.
+        needed = set(shots) - kept.keys()
+        for name in reversed(shots):
+            if name in needed and shots[name].get('match_wall'):
+                needed.add(shots[name]['match_wall']['ref_shot'])
+        shots = {n: sh for n, sh in shots.items() if n in needed}
+
+    stills = {n: f for sh in shots.values() for n, f in sh['stills'].items()}
+    content = {n: still_content(plan, f) for n, f in stills.items()}
+    skey = sha({'content': content, 'cam': cam, 'inputs': inputs})
+    sdir = cache / f'stills-{skey}'
+    solve_in = {**settings, 'skey': skey,
+                'shots': {n: {k: v for k, v in sh.items() if k != 'items'} for n, sh in shots.items()}}
     if g.get('by_camera'):
         solve_in['cameras'] = cameras
     gkey = sha(solve_in)
@@ -1501,17 +1869,21 @@ def solve_grade(edit, plan, style, style_path, backend, cache, dry):
             return over['sat']
         return (cameras.get(name) or {}).get('override', {}).get('sat', g.get('sat', 0.68))
 
-    rec = {'stills_dir': str(sdir), 'stills': stills, 'owner': owner, 'stills_cached': False, 'solve_cached': False,
-           'default_match': [n for n, sh in shots.items() if sh.get('_default_match')], 'cameras': cameras}
-    if cdl_path.exists():
-        rec.update(stills_cached=True, solve_cached=True, cdl=load_json(cdl_path))
+    def finish(cdl):
+        cdl.update(kept)
+        rec['cdl'] = cdl
         return rec
+
+    rec.update(stills_dir=str(sdir), stills=stills,
+               default_match=[n for n, sh in shots.items() if sh.get('_default_match')])
+    if cdl_path.exists():
+        return finish(load_json(cdl_path))
+    rec.update(stills_cached=False, solve_cached=False)
     have = all((sdir / f'di_{n}.tif').exists() for n in stills)
     if not have:
         if dry:
             backend.export_stills(stills, sdir)
-            rec['cdl'] = {n: {'slope': 1.0, 'offset': [0, 0, 0], 'sat': dry_sat(n), '_dry': True} for n in shots}
-            return rec
+            return finish({n: {'slope': 1.0, 'offset': [0, 0, 0], 'sat': dry_sat(n), '_dry': True} for n in shots})
         sdir.mkdir(parents=True, exist_ok=True)
         ok = backend.export_stills(stills, sdir)
         if not all((sdir / f'di_{n}.tif').exists() for n in stills):
@@ -1554,15 +1926,13 @@ def solve_grade(edit, plan, style, style_path, backend, cache, dry):
         cfg['shots'][n] = out
     write_json(sdir / f'grade-{gkey}.json', cfg)
     if dry:
-        rec['cdl'] = {n: {'slope': 1.0, 'offset': [0, 0, 0], 'sat': dry_sat(n), '_dry': True} for n in shots}
-        return rec
+        return finish({n: {'slope': 1.0, 'offset': [0, 0, 0], 'sat': dry_sat(n), '_dry': True} for n in shots})
     gs = grade_solve_mod()
     with contextlib.redirect_stdout(io.StringIO()):
         cdl = gs.solve(sdir / f'grade-{gkey}.json', style_path, write=False, quiet=True,
                        inputs={n: cameras[n].get('input') for n in cfg['shots']})
     write_json(cdl_path, cdl)
-    rec['cdl'] = cdl
-    return rec
+    return finish(cdl)
 
 
 def make_cache(out_dir):
@@ -1586,6 +1956,7 @@ def cmd_build(a, backend=None):
     style_path = str(Path(a.style).resolve())
     style = load_json(style_path)
     g = {**GRADE_DEFAULTS, **((style.get('resolve') or {}).get('grade') or {})}
+    ow, oh, osc = output_res(edit, style, getattr(a, 'output_res', None))
     ver = a.version
     pid = edit.get('id') or work.name
     out_dir = Path(edit['out_dir']) if edit.get('out_dir') else work
@@ -1595,36 +1966,51 @@ def cmd_build(a, backend=None):
     master = out_dir / f'{pid}_{ver}.mp4'
     rec = {'version': ver, 'dry_run': bool(a.dry_run), 'edit': str(edit_path), 'style': style_path,
            'started': dt.datetime.now().isoformat(timespec='seconds')}
-    report = work / f'build-{ver}.json'
+    # a dry run never takes the place of the record of a real build
+    report = work / f"build-{ver}{'.dry' if a.dry_run and master.exists() else ''}.json"
     lines = []
+    route = getattr(a, 'route', None) or default_route(style)
+    rec['route'] = route
     if not a.dry_run and master.exists() and not a.force:      # leave that version's record alone
         log(f'FAIL {master.name} exists: use a new --version, or --force to replace it')
         return 2
     try:
+        if route == 'resolve' and backend is None and not a.dry_run:   # say it now, not after the gates
+            doc = doctor_mod()
+            if doc.NOT_READY and not a.attended:
+                raise BackendError(f'The Resolve route is {doc.NOT_READY} Build this version with --route ffmpeg '
+                                   '(same edit.json), or add --attended when a person sits at the screen.')
+            up, why = doc.resolve_ready()
+            if not up:
+                raise BackendError(f'{why} Or build this version now with --route ffmpeg (same edit.json). '
+                                   'All checks: reel.py doctor')
         drx = post_drx_path(g, style_path)
-        if g.get('post_drx') and not drx.is_file():
+        if route == 'resolve' and g.get('post_drx') and not drx.is_file():
             raise GateError(f'post_drx not found: {drx}')
         if not (edit.get('cover_text') or '').strip():
             raise GateError('gate cover: edit.json needs a public-safe cover_text')
         plan = normalize(edit, edit_path, style)
         shot_cameras(plan, grade_shots(edit, plan)[0], g)   # mixed input spaces fail before Resolve
-        gates = run_gates(plan, cache)
+        plan, gates = settle(plan, edit, edit_path, style, cache, getattr(a, 'settled', None), save=not a.dry_run)
+        plan['pips'] = pip_items(plan['spine'], plan['punches'], plan['probes'], plan['pip_cfg'])  # after moved edges
         rec['gates'] = gates
-        if gates['moved'] and not a.dry_run:
+        if (gates['moved'] or any(p.get('snapped') for p in plan['punches'])) and not a.dry_run:
             write_back(edit, edit_path, plan)
         lines.append(f"gates: edges {gates['edges']}, {len(gates['moved'])} moved"
                      f"{' (written to edit.json)' if gates['moved'] and not a.dry_run else ''}; "
                      f"aroll {gates['aroll'].replace('ok: ', '')}")
-        gfx = graphics(plan, style, style_path, work, cache)
+        gfx = graphics(plan, style, style_path, work, cache, scale=osc, stills_only=route == 'ffmpeg')
         _bp, terms = banned_terms(style, style_path)
         if terms:
             public_safe(plan, gfx, terms)
         rec['graphics'] = gfx
         lines.append(f"graphics: {'cached' if gfx['cached'] else 'made'} {gfx['dir']}")
-        rec['plan'] = {k: plan[k] for k in ('fps', 'total', 'spine', 'punches')}
-        backend = backend or (FakeBackend() if a.dry_run else ResolveBackend())
+        rec['plan'] = {k: plan[k] for k in ('fps', 'total', 'spine', 'punches', 'pips')}
+        if backend is None:
+            backend = (FakeBackend() if a.dry_run else ResolveBackend() if route == 'resolve' else
+                       load_module('ffmpeg_backend', FFMPEG_BACKEND).FfmpegBackend(cache, style, style_path, probe))
         owner = a.owner or os.environ.get('REEL_OWNER') or f'reel-build:{work.name}'
-        lock = contextlib.nullcontext() if a.dry_run else resolve_lock(owner, f'build {pid} {ver}')
+        lock = contextlib.nullcontext() if a.dry_run or route == 'ffmpeg' else resolve_lock(owner, f'build {pid} {ver}')
         with lock:
             try:
                 res = resolve_section(a, edit, plan, style, style_path, g, backend, cache, out_dir, pid, ver, gfx,
@@ -1636,8 +2022,13 @@ def cmd_build(a, backend=None):
         if isinstance(backend, FakeBackend):
             rec['resolve_calls'] = backend.calls
         gr = res['grade']
-        lines.append(f"grade: stills {'cached' if gr['stills_cached'] else 'exported'}, solve "
-                     f"{'cached' if gr['solve_cached'] else 'run'}; " + grade_shot_bits(gr)
+        grade_line = ''
+        if gr['kept']:
+            grade_line = f"kept from {a.previous_grade['version']} ({', '.join(gr['kept'])}); "
+        if not gr['kept'] or gr['stills']:
+            grade_line += (f"stills {'cached' if gr['stills_cached'] else 'exported'}, solve "
+                           f"{'cached' if gr['solve_cached'] else 'run'}; ")
+        lines.append('grade: ' + grade_line + grade_shot_bits(gr)
                      + (f"; default wall match: {', '.join(gr['default_match'])}" if gr['default_match'] else '')
                      + (f"; passthrough (no solve): {', '.join(gr['passthrough'])}" if gr.get('passthrough') else ''))
         if a.dry_run:
@@ -1651,17 +2042,50 @@ def cmd_build(a, backend=None):
             lines.append(plan_line)
             code = 0
         else:
-            lines.append(f"resolve: project {res['project']} ({res['project_state']}), timeline {res['timeline']}, "
-                         f"drp {Path(res['drp']).name}")
+            if res['drp']:
+                lines.append(f"resolve: project {res['project']} ({res['project_state']}), timeline {res['timeline']}, "
+                             f"drp {Path(res['drp']).name}")
+            else:
+                st = res['render_status']
+                res['not_drawn'] = backend.skipped
+                ff_line = len(lines)
+                lines.append(f"ffmpeg: {st['pieces_drawn']} pieces drawn, {st['pieces_reused']} reused"
+                             + (f"; not drawn here: {', '.join(backend.skipped)}" if backend.skipped else ''))
             lines.append(f"render: {Path(res['render']).name} TP {res['render_tp']} dBTP, voice {res['voice_gain_db']} dB"
                          + (f" (re-rendered: {res['rerender']})" if res.get('rerender') else ''))
-            fin = finish(res['render'], master, style)
+            t_finish = time.time()
+            with (load_module('ffmpeg_backend', FFMPEG_BACKEND).render_lock() if route == 'ffmpeg'
+                  else contextlib.nullcontext()):
+                fin = finish(res['render'], master, style, (ow, oh))
             rec['finish'] = fin
             lines.append(f"finish: {master.name} {fin.get('normalization', '')}".rstrip())
-            q = qa_run(master, edit_path, gfx['ass'], style_path, plan=plan, edit=edit)
+            t_qa = time.time()
+            q = qa_run(master, edit_path, gfx['ass'], style_path, plan=plan, edit=edit, size=(ow, oh))
+            if not res['drp']:
+                render_s = st['seconds']
+                rec['stage_seconds'] = {'prep': round(t_finish - t0 - sum(render_s.values()), 3), **render_s,
+                                        'finish': round(t_qa - t_finish, 3), 'qa': round(time.time() - t_qa, 3)}
+                lines[ff_line] += '; ' + ', '.join(f'{k} {v:.2f}s' for k, v in rec['stage_seconds'].items())
             rec['qa'] = {'verdict': q['verdict'], 'report': q['report'], 'sheet': q['sheet']}
             lines.append(q['line'])
-            lines.append(f"review sheet: {q['sheet']}")
+            cuts = master.with_suffix('.cuts.json')
+            cr = cut_review()
+            sheet = cr.cut_list(edit, plan, spoken(plan, work))
+            frozen = {'schema': 'reel-plan/1', 'plan': sheet['plan'], 'edit_path': str(edit_path),
+                      'style': style_path, 'route': route, 'version': ver, 'edit': edit,
+                      'probes': cr.geometry(plan['probes']), 'voice_gain_db': g['voice_gain_db'],
+                      'edge_kinds': gates['edge_kinds'], 'fades': {s['k']: s['fades'] for s in plan['spine']},
+                      'cdl': gr['cdl'], 'bypassed': gr['bypassed'],
+                      'passthrough': gr['passthrough'], 'solved_for': gr['solved_for']}
+            if getattr(a, 'output_res', None) or edit.get('output') or style.get('output'):
+                frozen['output_res'] = f'{ow}x{oh}'
+            if getattr(a, 'previous_edit', None):
+                cr.mark_changes(sheet, a.previous_edit, edit, plan['probes'], a.reviewed, frozen)
+                rec['round_job'] = a.round_job
+            write_json(master.with_suffix('.plan.json'), frozen)
+            write_json(cuts, sheet)
+            rec['cuts'] = str(cuts)
+            lines.append(f"review sheet: {q['sheet']}; cut list for the review page: {cuts.name}")
             code = 0 if q['verdict'] != 'fail' else 2
             if code:
                 rec['error'] = 'gate qa: ' + ', '.join(q['fails'])
@@ -1670,8 +2094,8 @@ def cmd_build(a, backend=None):
         rec.update(status='gate-fail', error=str(e))
         lines.append(f'FAIL {e}')
         code = 2
-    except (BackendError, subprocess.CalledProcessError) as e:
-        msg = str(e) if isinstance(e, BackendError) else f'{e.cmd[1] if len(e.cmd) > 1 else e.cmd}: {e.stderr}'
+    except (BackendError, RuntimeError, subprocess.CalledProcessError) as e:
+        msg = f'{e.cmd[1] if len(e.cmd) > 1 else e.cmd}: {e.stderr}' if isinstance(e, subprocess.CalledProcessError) else str(e)
         rec.update(status='resolve-fail', error=msg)
         lines.append(f'FAIL {msg}')
         code = 3
@@ -1681,11 +2105,70 @@ def cmd_build(a, backend=None):
         lines.append(f"FAIL {rec['error']}")
         code = 3
     rec['seconds'] = round(time.time() - t0, 1)
-    write_json(report, rec)
+    tmp_report = report.with_suffix(f'.{os.getpid()}.tmp')
+    write_json(tmp_report, rec)
+    tmp_report.replace(report)
     head = f"build {ver}{' (dry run)' if a.dry_run else ''}: {rec['status']} in {rec['seconds']} s -> {report.name}"
     for ln in ([head] + lines)[:10]:
         log(ln)
     return code
+
+
+def cut_review():
+    cr = load_module('cut_review', SCRIPTS / 'cut_review.py')
+    cr.normalize = normalize
+    return cr
+
+
+def spoken(plan, work):
+    out = {}
+    for cid in {s['clip'] for s in plan['spine']}:
+        w = plan['clips'][cid].get('words') or find_words(plan['clips'][cid]['path'], work)
+        out[cid] = load_words(w) if w else []
+    return out
+
+
+def cmd_apply(a):
+    """The reviewer's taps -> edit.json. The old plan stays beside it."""
+    path = Path(a.edit).resolve()
+    edit, ans = load_json(path), load_json(a.answers)
+    cr = cut_review()
+    try:
+        plan = normalize(edit, path)
+        source = cr.frozen_path(ans)
+        frozen = cr.read_frozen(source, ans) if source and source.is_file() else None
+
+        def sheet():
+            old = frozen['edit'] if frozen else edit
+            reviewed = normalize(old, path) if old is not edit else plan
+            return cr.cut_list(old, reviewed, spoken(reviewed, path.parent))
+
+        cr.suggestions(ans, source, sheet)
+        done, todo = cr.apply(edit, plan, ans.get('cuts') or [], ans.get('cuts_plan'), frozen, source)
+    except (cr.ApplyError, OSError, ValueError) as e:
+        raise GateError(str(e))
+    if done:
+        try:
+            normalize(edit, path)
+        except GateError as e:
+            raise GateError(f'these drops need an editor, edit.json is not changed: {e}')
+        old = path.with_name(f"{path.stem}.before-{re.sub(r'[^A-Za-z0-9._-]', '_', str(ans.get('id') or 'review'))}.json")
+        if not old.exists():
+            shutil.copy2(path, old)
+        write_json(path, edit)
+        log(f'edit.json changed ({len(done)}); the plan before: {old.name}')
+    for ln in done:
+        log(f'  {ln}')
+    for t in todo:
+        log(f"  YOUR CALL {t['k']}: {cr.data(t['note']) if t['note'] else 'he wants this cut changed; no note'}")
+    if not done and not todo:
+        log('no cut was dropped or changed')
+    return 0
+
+
+def picture_path(plan, it):
+    clip = plan['clips'][it['clip']]
+    return clip.get('photos', {}).get(it['k'], clip['path'])
 
 
 def resolve_section(a, edit, plan, style, style_path, g, backend, cache, out_dir, pid, ver, gfx, drx=None):
@@ -1696,27 +2179,29 @@ def resolve_section(a, edit, plan, style, style_path, g, backend, cache, out_dir
     timeline = f"{edit.get('timeline') or pid} {ver}"
     res.update(project=project, timeline=timeline)
     res['project_state'] = backend.open_project(project, '29.97' if abs(fps - FPS_DEFAULT) < 0.01 else str(round(fps, 3)))
-    paths = []
-    for it in plan['spine'] + plan['punches']:
-        p = plan['clips'][it['clip']]['path']
-        if p not in paths:
-            paths.append(p)
-    items = backend.import_media(paths)
+    paths = dict.fromkeys(picture_path(plan, it) for it in plan['spine'] + plan['punches'])
+    items = backend.import_media(list(paths))
     cam = g.get('camera_input')
     res['clip_input'] = {}
     for cid, c in plan['clips'].items():
-        if c['path'] in items:
-            space = clip_space(plan, cid, cam)
-            if space:
-                res['clip_input'][cid] = backend.set_clip_input(items[c['path']], space)
-    spine = [(items[plan['clips'][s['clip']]['path']], s['src_in'], s['src_out']) for s in plan['spine']]
-    punches = [(items[plan['clips'][p['clip']]['path']], p['src_in'], p['len_src'], p['at']) for p in plan['punches']]
-    backend.build_timeline(timeline, spine, punches, plan['base_zoom'], plan['spine'][0]['rotation'])
+        space = clip_space(plan, cid, cam)
+        if space:
+            for path in dict.fromkeys([c['path'], *c.get('photos', {}).values()]):
+                if path in items:
+                    res['clip_input'][cid] = backend.set_clip_input(items[path], space)
+    spine = [(items[picture_path(plan, s)], s['src_in'], s['src_out']) for s in plan['spine']]
+    punches = [(items[picture_path(plan, p)], p['src_in'], p['len_src'], p['at'], p['len']) for p in plan['punches']]
+    pips = [(items[plan['clips'][q['clip']]['path']], q['src_in'], q['len'], q['at'], q['len'])
+            for q in plan.get('pips') or []]
+    backend.build_timeline(timeline, spine, punches, plan['base_zoom'], plan['spine'][0]['rotation'], pips=pips)
+    for i, q in enumerate(plan.get('pips') or []):
+        if not backend.set_pip(i, q['zoom'], q['pan'], q['tilt'], q['rotation'], q['crop'], box=q['box']):
+            raise BackendError(f"set_pip failed on {q['k']}")
     for track, lst in ((1, plan['spine']), (2, plan['punches'])):
         for i, it in enumerate(lst):
             if it['zoom'] != plan['base_zoom'] or it['pan'] or it['tilt'] or it['rotation'] != plan['spine'][0]['rotation']:
                 backend.set_transform(track, i, it['zoom'], it['pan'], it['tilt'], it['rotation'])
-    gr = solve_grade(edit, plan, style, style_path, backend, cache, a.dry_run)
+    gr = solve_grade(edit, plan, style, style_path, backend, cache, a.dry_run, getattr(a, 'previous_grade', None))
     gr['passthrough'] = apply_cdl_overrides(edit, plan, gr)
     res['grade'] = gr
     lut, vig = g.get('lut_resolve'), float(g.get('vignette') or 0)
@@ -1725,29 +2210,41 @@ def resolve_section(a, edit, plan, style, style_path, g, backend, cache, out_dir
     # Display-referred (phone / Rec.709) shots: 'look' = look LUT only; 'none' = no grade at all.
     # A reviewer found even the LUT wrong on phone A-roll and removed every node (2026-09-30).
     dr_mode = g.get('display_referred', 'look')
+    gr['bypassed'] = []
     for track, lst in ((1, plan['spine']), (2, plan['punches'])):
         for i, it in enumerate(lst):
             shot = gr['owner'][it['k']]
-            if dr_mode == 'none' and shot in (gr.get('passthrough') or []):
-                continue
+            if (dr_mode == 'none' and shot in gr['passthrough']) or ungraded(edit, plan, it, shot):
+                gr['bypassed'].append(it['k'])
+                continue         # no CDL, LUT, vignette or post_drx
             if not backend.apply_grade(track, i, gr['cdl'][shot], lut, vig,
                                        vignette_geom(plan, it, g.get('vignette_mode', 'gain')),
                                        str(drx) if drx else None):
                 raise BackendError(f"apply_grade failed on {it['k']}")
-    cap, cov = gfx['captions_mov'], gfx['cover_mov']
-    if not a.dry_run:                    # a fresh file name per version, so Resolve imports it again
-        cap, cov = link_copy(cap, f'captions-{ver}.mov'), link_copy(cov, f'cover-{ver}.mov')
-    backend.add_graphics(cap, cov, plan['total'], gfx['cover_frames'])
+    for i, q in enumerate(plan.get('pips') or []):      # the box takes its segment's grade, no vignette
+        shot = gr['owner'][q['seg']]
+        if q['seg'] in gr['bypassed']:
+            continue
+        if not backend.apply_grade(3, i, gr['cdl'][shot], lut, 0.0, {'mode': 'gain'}, str(drx) if drx else None):
+            raise BackendError(f"apply_grade failed on {q['k']} ({q['seg']})")
+    if 'captions_mov' in gfx:
+        cap, cov = gfx['captions_mov'], gfx['cover_mov']
+        if not a.dry_run:                # a fresh file name per version, so Resolve imports it again
+            cap, cov = link_copy(cap, f'captions-{ver}.mov'), link_copy(cov, f'cover-{ver}.mov')
+    else:
+        cap, cov = gfx['ass'], gfx['cover_png']
+    backend.add_graphics(cap, cov, plan['total'], gfx['cover_frames'], first_track=4 if plan.get('pips') else 3)
     gain = float(edit.get('voice_gain_db', g.get('voice_gain_db', 4.0)))
     res['voice_gain_db'] = gain
     apply_audio(backend, plan, gain, 0.0)
-    name = f'{pid}_{ver}_resolve'
+    name = f"{pid}_{ver}_{getattr(backend, 'route', 'resolve')}"
     if not a.dry_run:
         for old in (out_dir / f'{name}.mp4', out_dir / f'{name}-r2.mp4'):
             if old.exists():
                 old.unlink()
+    ow, oh = output_res(edit, style, getattr(a, 'output_res', None))[:2]
     timeout = max(300, int(plan['total'] / fps * 20))
-    render, st = backend.render(out_dir, name, timeout)
+    render, st = backend.render(out_dir, name, timeout, size=(ow, oh))
     res.update(render=render, render_status=st)
     if a.dry_run:
         res['drp'] = backend.export_drp(out_dir / f'{pid}_{ver}.drp')
@@ -1760,7 +2257,7 @@ def resolve_section(a, edit, plan, style, style_path, g, backend, cache, out_dir
     if tp is not None and tp > 6.0:                   # one retry: bring the export under -1.5 dBTP
         delta = round(-1.5 - tp, 1)
         apply_audio(backend, plan, gain + delta, delta)
-        render2, st2 = backend.render(out_dir, name + '-r2', timeout)
+        render2, st2 = backend.render(out_dir, name + '-r2', timeout, size=(ow, oh))
         tp2, li2 = true_peak(render2)
         res['rerender'] = f'gain {gain:+.1f} -> {gain + delta:+.1f} dB, TP {tp} -> {tp2}'
         res.update(render=render2, render_status=st2, render_tp=tp2, render_lufs=li2, voice_gain_db=gain + delta)
@@ -1786,27 +2283,88 @@ def link_copy(src, name):
     return str(dst)
 
 
-def finish(render, master, style):
+def finish(render, master, style, size=(TL_W, TL_H)):
+    """Keep a delivery picture intact. Only the original audio goes through loudnorm."""
+    def streams(path):
+        ss = json.loads(run(['ffprobe', '-v', 'error', '-show_streams', '-of', 'json', path]).stdout)['streams']
+        return [next((s for s in ss if s['codec_type'] == k), {}) for k in ('video', 'audio')]
+
+    codec, fmt = ('hevc', 'yuv420p10le') if size[0] > TL_W else ('h264', 'yuv420p')
+    tags = ('color_space', 'color_primaries', 'color_transfer')
+
+    def matches(v, a):
+        conflicts = [f'{k}={v[k]}' for k in tags if v.get(k) not in (None, 'bt709')]
+        if conflicts:
+            raise BackendError('finish: convert the render to Rec.709 before delivery (' + ', '.join(conflicts) + ')')
+        if (v.get('width'), v.get('height'), v.get('codec_name'), v.get('pix_fmt')) != (*size, codec, fmt):
+            return False
+        if (any(s.get('rotation') for s in v.get('side_data_list', [])) or v.get('color_range') == 'pc'
+                or v.get('sample_aspect_ratio', '1:1') != '1:1' or not v.get('nb_frames') or not a.get('duration')):
+            return False
+        return (abs(float(v.get('start_time', 0)) - float(a.get('start_time', 0))) +
+                abs(float(v['duration']) - float(a['duration'])) <= float(v['duration']) / int(v['nb_frames']))
+
     au = style.get('audio') or {}
     mode = au.get('loudnorm', 'two-pass')
     mode = mode if mode in ('two-pass', 'single', 'off') else 'two-pass'
-    if master.exists():
-        master.unlink()
-    cmd = [py(), FINISH, '--spine', render, '--output', master, '--skip-lut', '--no-eq', '--no-captions',
-           '--orient', 'none', '--cover-text', '', '--loudnorm-mode', mode,
-           '--loudnorm-i', str(au.get('target_i', -16)), '--loudnorm-tp', str(au.get('true_peak', -1.5)),
-           '--loudnorm-lra', str(au.get('lra', 11))]
+    target, tp, lra = float(au.get('target_i', -16)), float(au.get('true_peak', -1.5)), float(au.get('lra', 11))
+    v, a = streams(render)
+    copy = matches(v, a)
+    tmp = master.with_name(master.stem + '.finish' + master.suffix)
+    tmp.unlink(missing_ok=True)
+    if copy:
+        fr = load_module('finish_reel', FINISH)
+        samples = round(float(v['duration']) * 48000)
+        audio = ['aresample=48000']
+        if mode == 'two-pass':
+            measure = run(['ffmpeg', '-hide_banner', '-nostats', '-i', render, '-map', '0:a:0', '-af',
+                           f'loudnorm=I={target}:TP={tp}:LRA={lra}:print_format=json', '-f', 'null', '-'])
+            measured = fr.parse_loudnorm_json(measure.stderr)
+            if not measured:
+                raise BackendError('loudnorm did not return a measurement')
+            if all(math.isfinite(float(measured[k])) for k in ('input_i', 'input_tp', 'target_offset')):
+                audio = [fr.two_pass_loudnorm_filter(target, tp, lra, measured)]
+            else:                       # silence or shorter than the loudness window
+                mode = 'single'
+        if mode == 'single':
+            audio = [fr.single_pass_loudnorm_filter(target, tp, lra)]
+        # loudnorm in dynamic mode rounds its last timestamps up to 0.1 s; the samples are all there.
+        audio += ['asetpts=N/SR/TB', f'apad=whole_len={samples}', f'atrim=end_sample={samples}']
+        cmd = ['ffmpeg', '-y', '-hide_banner', '-nostats', '-i', render, '-map', '0:v:0', '-map', '0:a:0',
+               '-c:v', 'copy', '-af', ','.join(audio), '-c:a', 'aac', '-b:a', '320k', '-ar', '48000']
+        if any(v.get(t) != 'bt709' for t in tags) or v.get('color_range') != 'tv':
+            cmd += ['-bsf:v', codec + '_metadata=colour_primaries=1:transfer_characteristics=1:'
+                    'matrix_coefficients=1:video_full_range_flag=0']
+        cmd += ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
+                '-movflags', '+faststart', tmp]
+    else:
+        cmd = [py(), FINISH, '--spine', render, '--output', tmp, '--skip-lut', '--no-eq', '--no-captions',
+               '--orient', 'none', '--cover-text', '', '--loudnorm-mode', mode, '--loudnorm-i', target,
+               '--loudnorm-tp', tp, '--loudnorm-lra', lra, '--width', size[0], '--height', size[1]]
+        if codec == 'hevc':
+            mb = (style.get('output') or {}).get('video_bitrate_mbps', 65)
+            cmd += ['--video-codec', 'hevc', '--video-bitrate', mb]
     try:
         r = run(cmd)
+        m = re.search(r'Normalization Type:\s*(\w+)', r.stdout + r.stderr)
+        out = {'master': str(master), 'normalization': f'loudnorm {m.group(1) if m else mode}',
+               'delivery_video': 'stream copy' if copy else 'finish re-encode'}
+        out.update(peak_guard(tmp, tp, samples if copy else None))
+        if copy:
+            mv, ma = streams(tmp)
+            if (not matches(mv, ma) or mv['nb_frames'] != v['nb_frames']
+                    or abs(float(mv['duration']) - float(v['duration'])) > 0.001
+                    or any(mv.get(t) != 'bt709' for t in tags) or mv.get('color_range') != 'tv'):
+                raise BackendError('finish: picture, color tags or audio timing changed during stream copy')
+        tmp.replace(master)
+        return out
     except subprocess.CalledProcessError as e:
-        raise BackendError(f'finish-reel.py failed: {e.stderr}')
-    m = re.search(r'Normalization Type:\s*(\w+)', r.stdout + r.stderr)
-    out = {'master': str(master), 'normalization': f'loudnorm {m.group(1)}' if m else ''}
-    out.update(peak_guard(master, float(au.get('true_peak', -1.5))))
-    return out
+        raise BackendError(f'finish failed: {e.stderr}') from e
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
-def peak_guard(master, tp_target):
+def peak_guard(master, tp_target, samples=None):
     """Loudnorm falls back to dynamic mode on peaky nat sound (a big lift on a quiet render) and can
     overshoot the true-peak ceiling. If it did, run a 4x-oversampled limiter on the audio only (video
     copied) and measure again; up to two tries, each 0.5 dB tighter."""
@@ -1818,6 +2376,8 @@ def peak_guard(master, tp_target):
     for _ in range(2):
         tmp = master.with_name(master.stem + '.peak' + master.suffix)
         af = f'aresample=192000,alimiter=limit={10 ** (limit / 20):.4f}:level=disabled:attack=1:release=50,aresample=48000'
+        if samples:
+            af += f',atrim=end_sample={samples}'  # do not accumulate AAC padding on each try
         subprocess.run(['ffmpeg', '-y', '-hide_banner', '-loglevel', 'error', '-i', str(master), '-map', '0',
                         '-c:v', 'copy', '-af', af, '-c:a', 'aac', '-b:a', '320k', '-ar', '48000',
                         '-movflags', '+faststart', str(tmp)], check=True)
@@ -1871,36 +2431,47 @@ def caption_band(ass_path):
 
 
 def grab_frames(video, frames, out_dir):
-    """Exact frames (by index) from one decode pass. Returns {frame: path}."""
+    """One decode for the exact sheet JPEGs and the flash check's gray stream."""
     frames = sorted(set(int(f) for f in frames if f >= 0))
-    if not frames:
-        return {}
-    expr = '+'.join(f'eq(n\\,{f})' for f in frames)
-    run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-i', video, '-vf', f'select={expr}',
-         '-fps_mode', 'passthrough', '-q:v', '3', str(Path(out_dir) / 'f%04d.jpg')])
-    got = sorted(Path(out_dir).glob('f*.jpg'))
-    return {f: str(p) for f, p in zip(frames, got)}
+    # Bound expression depth rather than restarting the decoder every 25 frames.
+    terms = [f'eq(n\\,{f})' for f in frames]
+    while len(terms) > 1:
+        terms = ['(' + '+'.join(terms[i:i + 20]) + ')' for i in range(0, len(terms), 20)]
+    expr = terms[0] if terms else '0'
+    graph = f'[0:v:0]split[s][g];[s]select={expr}[jpg];[g]scale=36:64,format=gray[gray]'
+    r = subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-i', str(video), '-filter_complex', graph,
+                        '-map', '[jpg]', '-fps_mode', 'passthrough', '-q:v', '3', str(Path(out_dir) / 'f%04d.jpg'),
+                        '-map', '[gray]', '-f', 'rawvideo', '-'], capture_output=True, check=True)
+    return dict(zip(frames, map(str, sorted(Path(out_dir).glob('f*.jpg'))))), r.stdout
 
 
-def cover_present(video, style, fps, cover_frames, grabs):
+def cover_present(ass_path, cover_frames, grabs):
+    """Is the cover this build made on screen? Compares the frame with the cover graphic itself, at the
+    pixels its letters cover. (Counting cover-colored pixels in the whole band failed 32 of 42 real
+    builds: a bright sky behind the speaker has the same color as the title.)"""
+    import numpy as np
     from PIL import Image
-    cov = style.get('cover') or {}
-    col = cov.get('color') or '#FFFFFF'
-    rgb = tuple(int(col.lstrip('#')[i:i + 2], 16) for i in (0, 2, 4))
+    png = Path(ass_path).with_name('cover.png') if ass_path else None
     fa, fb = cover_frames // 2, cover_frames + 10
-
-    def frac(path):
-        im = Image.open(path).convert('RGB')
-        w, h = im.size
-        band = im.crop((0, int(h * 0.30), w, int(h * 0.70))) if cov.get('anchor', 'center') == 'center' \
-            else im.crop((0, 0, w, int(h * 0.40)))
-        px = band.getdata()
-        n = sum(1 for p in px if abs(p[0] - rgb[0]) + abs(p[1] - rgb[1]) + abs(p[2] - rgb[2]) < 40)
-        return n / max(1, len(px))
-    if fa not in grabs or fb not in grabs:
+    if png is None or not png.exists() or fa not in grabs or fb not in grabs:
         return 'na', None
-    x, y = frac(grabs[fa]), frac(grabs[fb])
-    return ('pass' if x > 0.002 and x > 1.5 * y + 0.001 else 'fail'), {'cover': round(x, 4), 'after': round(y, 4)}
+    on, off = (np.asarray(Image.open(grabs[f]).convert('RGB'), float) for f in (fa, fb))
+    art = np.asarray(Image.open(png).convert('RGBA').resize(on.shape[1::-1], Image.LANCZOS), float)
+    solid = art[..., 3] > 250
+    ink = art[solid][:, :3]
+    text = np.zeros(solid.shape, bool)
+    if len(ink):
+        text[solid] = ink.sum(1) > ink.sum(1).max() - 60   # the letters, not their shadow or pad
+    if text.sum() < 50:
+        return 'na', None
+
+    def match(im):
+        return float((np.abs(im[text] - art[text][:, :3]).sum(1) < 100).mean())
+    x, y = match(on), match(off)
+    m = {'cover': round(x, 3), 'after': round(y, 3)}
+    if x < 0.6:
+        return 'fail', m
+    return ('pass' if y < x - 0.1 else 'warn'), m           # warn: the title sits on its own color
 
 
 def qa_sheet(video, plan, ass_path, style, sheet_path, tile=150):
@@ -1924,8 +2495,8 @@ def qa_sheet(video, plan, ass_path, style, sheet_path, tile=150):
     cue_frames = [(min(plan['total'] - 1, int((s + 0.15) * fps)), t) for s, _e, t in cues]
     want = [cover_frames // 2, cover_frames + 10] + [f for c, _ in cuts for f in (c - 1, c)] + [f for f, _ in cue_frames]
     with tempfile.TemporaryDirectory() as td:
-        grabs = grab_frames(video, want, td)
-        cov_status, cov_measured = cover_present(video, style, fps, cover_frames, grabs)
+        grabs, gray = grab_frames(video, want, td)
+        cov_status, cov_measured = cover_present(ass_path, cover_frames, grabs)
         try:
             font = ImageFont.load_default(size=13)
         except TypeError:
@@ -1986,7 +2557,8 @@ def qa_sheet(video, plan, ass_path, style, sheet_path, tile=150):
                 sheet.paste(im, (xx, yy))
                 d.text((xx + 2, yy + im.size[1] + 2), label, fill=(240, 220, 120), font=font)
         sheet.save(sheet_path, quality=82)
-    return {'cuts': len(cuts), 'captions': len(cap_tiles), 'cover': (cov_status, cov_measured)}
+    return {'cuts': len(cuts), 'captions': len(cap_tiles), 'cover': (cov_status, cov_measured),
+            'flashes': cut_flashes(video, plan, gray=gray)}
 
 
 QA_KEEP = ['duration.window', 'duration.platform_max', 'audio.integrated_loudness', 'audio.true_peak',
@@ -2001,6 +2573,43 @@ def short(v, n=4):
     if isinstance(v, dict):
         return {k: short(x, n) for k, x in list(v.items())[:8]}
     return v
+
+
+def probe_video(video):
+    r = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
+                        '-of', 'csv=p=0', str(video)], capture_output=True, text=True)
+    try:
+        w, h = r.stdout.strip().split(',')
+        return int(w), int(h)
+    except ValueError:
+        return None
+
+
+def cut_flashes(video, plan, near=2, gray=None):
+    """Stray single frames at cuts (a one-frame gap shows the track below; a white or A-roll flash).
+    A stray frame differs from both neighbours far more than they differ from each other."""
+    import numpy as np
+    w, h = 36, 64
+    if gray is None:
+        r = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(video), '-vf', f'scale={w}:{h},format=gray',
+                            '-f', 'rawvideo', '-'], capture_output=True)
+        if r.returncode:
+            return None
+        gray = r.stdout
+    if not gray:
+        return None
+    fr = np.frombuffer(gray, np.uint8).reshape(-1, h, w)
+    d = lambda i, j: float(np.abs(np.subtract(fr[i], fr[j], dtype=np.float32)).mean())      # noqa: E731
+    cuts = {s['rec_in'] for s in plan['spine'][1:]}
+    for p in plan['punches']:
+        cuts |= {p['at'], p['at'] + p['len']}
+    hits = []
+    for c in sorted(cuts):
+        for f in range(max(1, c - near), min(len(fr) - 1, c + near + 1)):
+            a, z = d(f - 1, f), d(f, f + 1)
+            if min(a, z) > 12 and d(f - 1, f + 1) < 0.5 * min(a, z):
+                hits.append(f)
+    return sorted(set(hits))
 
 
 def norm_word(w):
@@ -2036,15 +2645,19 @@ def close_spelling(word, heard):
 
 
 def cuts_sound(plan, s, side):
-    """True when this segment's edge sits inside a sound: the dip is 2 or more frames further out."""
+    """True when this segment's edge sits inside a sound: the dip is 2 or more frames further out.
+    An edge the build gate calls clean is not inside a sound, whatever the transcript's word times say."""
     cc, fps = cut_check(), plan['fps']
     src = plan['clips'][s['clip']].get('audio') or plan['clips'][s['clip']]['path']
-    levels = plan.setdefault('_levels', {})         # one decode per source
-    if src not in levels:
-        levels[src] = cc.loudness(cc.decode(src))
-    level = levels[src]
+    q, level, _ = cc.audio_maps(src, plan.get('_edge_cache'))
     for name, key, sign in (('first', 'src_in', -1), ('last', 'src_out', 1)):
-        if name in side and abs(cc.word_gap(level, s[key] / fps, sign) * fps - s[key]) >= 2:
+        t, end = s[key] / fps, key[4:]
+        if name not in side or f"{s['k']} {end}" in plan['continuous']:     # the take runs on
+            continue
+        kind, at = cc.segment_edges(q, level, s['src_in'] / fps, s['src_out'] / fps, [end], 0.40, fps)[end]
+        if kind == 'run-together':
+            at = cc.word_gap(level, t, sign, q=q)
+        if abs(at * fps - s[key]) >= 2:
             return True
     return False
 
@@ -2054,7 +2667,7 @@ def check_words(video, plan, work):
     A miss is checked again on that segment alone with the large model. That model can guess a whole
     word from half of one, so when the two disagree the sound at the cut decides. No waiver."""
     fps, work = plan['fps'], Path(work)
-    segs, expected, halves = {}, [], []
+    segs, expected, halves, unsure = {}, [], [], set()
     for s in plan['spine']:
         path = plan['clips'][s['clip']].get('words') or find_words(plan['clips'][s['clip']]['path'], work)
         if not path:
@@ -2069,6 +2682,9 @@ def check_words(video, plan, work):
                 side = 'first' if mid < a else 'last'
                 if f"{s['k']} {'in' if side == 'first' else 'out'}" not in plan['continuous']:     # the take runs on
                     halves.append((s, side, w[2]))
+            elif a <= mid < b and kept < 0.6 * (w[1] - w[0]):
+                # About half: a transcript that runs early puts a word of the next cut in this one.
+                unsure |= {(s['k'], 'last' if w[1] > b else 'first')}
         if not ws:
             continue
         segs[s['k']] = (s, ws)
@@ -2078,7 +2694,23 @@ def check_words(video, plan, work):
         return {'status': 'na', 'detail': 'no word transcript for the spine'}
     try:
         with tempfile.TemporaryDirectory() as td:
-            miss = missing_edge_words(expected, heard_words(video, td, 'large-v3-turbo'))
+            model = 'large-v3-turbo'
+            # Cache only the built-in transcriber's first read. The edit and every edge are judged anew.
+            cache = None
+            if not os.environ.get('REEL_TRANSCRIBE'):
+                with contextlib.suppress(OSError):
+                    key = sha([file_sha(video, 64), model, file_sha(TRANSCRIBE)], 32)
+                    cache = make_cache(Path(video).parent) / f'heard-{key}.json'
+            if cache and cache.exists():
+                words = load_json(cache)
+            else:
+                words = heard_words(video, td, model)
+                if cache:
+                    with contextlib.suppress(OSError):
+                        tmp = cache.with_suffix(f'.{os.getpid()}.tmp')
+                        write_json(tmp, words)
+                        tmp.replace(cache)
+            miss = missing_edge_words(expected, words)
             confirmed = [(s['k'], side, w) for s, side, w in halves if cuts_sound(plan, s, side)]
             for k in dict.fromkeys(m[0] for m in miss):
                 s, ws = segs[k]
@@ -2092,7 +2724,8 @@ def check_words(video, plan, work):
                 except (subprocess.CalledProcessError, OSError):
                     again = miss                # no second opinion: the first one stands
                 confirmed += [m for m in miss if m[0] == k      # numbers are written many ways: sound only
-                              and (cuts_sound(plan, s, m[1]) or (m in again and not re.search(r'\d', m[2])))]
+                              and (cuts_sound(plan, s, m[1])
+                                   or (m in again and not re.search(r'\d', m[2]) and not {(k, x) for x in m[1].split()} & unsure))]
     except (subprocess.CalledProcessError, OSError, IndexError, ValueError) as e:     # no or near-empty audio
         why = (getattr(e, 'stderr', None) or str(e)).strip()[-160:]
         return {'status': 'warn', 'measured': None,
@@ -2101,23 +2734,30 @@ def check_words(video, plan, work):
         return {'status': 'fail', 'measured': len(confirmed), 'detail': 'cut-off words: ' + '; '.join(
             f'{k} {side} word "{w}"' for k, side, w in confirmed)}
     if miss:
-        return {'status': 'warn', 'measured': 0, 'detail': 'one transcript missed, so listen: ' + '; '.join(
+        return {'status': 'warn', 'measured': 0, 'detail': 'not heard in every transcript, so listen: ' + '; '.join(
             f'{k} {side} word "{w}"' for k, side, w in miss)}
     return {'status': 'pass', 'measured': 0}
 
 
-def qa_run(video, edit_path, ass, style_path, plan=None, edit=None):
+def qa_run(video, edit_path, ass, style_path, plan=None, edit=None, size=None):
     video = Path(video).resolve()
     edit = edit or load_json(edit_path)
     style = load_json(style_path) if style_path else {}
     plan = plan or normalize(edit, edit_path, style)
+    plan['_edge_cache'] = video.parent / '.reel-cache'
     fps = plan['fps']
     stem = video.with_suffix('')
     full = Path(f'{stem}.qa-full.json')
     compact_path = Path(f'{stem}.qa.json')
     sheet_path = Path(f'{stem}.qa-sheet.jpg')
     bp, _terms = banned_terms(style, style_path)
+    if size is None:                    # standalone qa: trust the file's own frame size when it is 2x
+        pr = probe_video(video)
+        size = (pr[0], pr[1]) if pr and pr[0] % TL_W == 0 and pr[1] % TL_H == 0 else output_res(edit, style)[:2]
     man = {'platforms': plan['platforms'], 'cover': {'text': plan['cover_text']}}
+    if size[0] > TL_W:                  # delivery size scales; QA checks it and the video bitrate floor
+        man['delivery'] = {'width': size[0], 'height': size[1], 'video_codec': 'hevc', 'pix_fmt': ['yuv420p', 'yuv420p10le'],
+                           'min_video_bitrate_kbps': 20000}
     if (style.get('audio') or {}).get('target_i') is not None:      # the house target, not the platform's
         man['audio'] = {'target_i': style['audio']['target_i']}
     if bp and bp.exists():
@@ -2166,6 +2806,10 @@ def qa_run(video, edit_path, ass, style_path, plan=None, edit=None):
     if plan['cover_text'] and style.get('cover'):
         out['cover.present'] = {'status': cs, 'measured': cm}
     out['captions.collision'] = {'status': 'na', 'detail': 'judge on the sheet: caption band crops'}
+    flashes = sheet.pop('flashes')
+    if flashes is not None:
+        out['cuts.flash'] = {'status': 'fail' if flashes else 'pass', 'measured': flashes,
+                             **({'detail': 'stray single frame at a cut (frame numbers)'} if flashes else {})}
     fails = [k for k, v in out.items() if v['status'] == 'fail']
     warns = [k for k, v in out.items() if v['status'] == 'warn']
     verdict = 'fail' if fails else ('warn' if warns else 'pass')
@@ -2194,7 +2838,10 @@ def cmd_qa(a):
         od = Path(edit['out_dir']) if edit.get('out_dir') else edit_path.parent
         od = od if od.is_absolute() else edit_path.parent / od
         cands = sorted((od / '.reel-cache').glob('graphics-*/captions.ass'), key=os.path.getmtime)
-        ass = str(cands[-1]) if cands else None
+        rec = edit_path.parent / f"build-{Path(a.video).stem.rsplit('_', 1)[-1]}.json"
+        rec = load_json(rec) if rec.exists() else {}
+        own = Path((rec.get('graphics') or {}).get('dir') or '/nowhere') / 'captions.ass'
+        ass = str(own) if own.exists() else str(cands[-1]) if cands else None     # this version's graphics, else the newest
     q = qa_run(a.video, edit_path, ass, style_path, edit=edit)
     log(q['line'])
     for cid in q['fails'] + q['warns']:
@@ -2244,6 +2891,7 @@ def parser():
     p.add_argument('--note', help='content note: its Editor Brief and cover title go into prep.md verbatim')
     p.add_argument('--style', help="business reel-style.json (summary line)")
     p.add_argument('--words', nargs='+', help='word JSON files (matched to footage by file stem, else by order)')
+    p.add_argument('--takes', help='take-check topics.json or .take.json; list source windows before the clips')
     p.add_argument('--model', default='large-v3-turbo', help='whisper model for missing transcripts')
     p.add_argument('--language', help="force a language code, e.g. 'en'")
     p.add_argument('--no-transcribe', action='store_true', help='never run whisper')
@@ -2264,6 +2912,12 @@ def parser():
     b.add_argument('--style', required=True, help="business reel-style.json (resolve.grade block)")
     b.add_argument('--version', required=True, help='v1, v2, ... (output <id>_<version>.mp4)')
     b.add_argument('--wait-lock', type=float, default=0, metavar='SEC', help='wait up to SEC for another session to release Resolve (else exit 3)')
+    b.add_argument('--route', choices=['resolve', 'ffmpeg'],
+                   help='who draws it: resolve (a project you can open and finish) or ffmpeg (no Resolve, headless, '
+                        'batches). Same edit.json, gates, captions, grade and QA. Default: style edit_route.default')
+    b.add_argument('--attended', action='store_true',
+                   help='Resolve route only: a person is at the screen. Needed while doctor says the route is not ready')
+    b.add_argument('--output-res', metavar='WxH', help='delivery size, e.g. 2160x3840 (timeline stays 1080x1920; default 1080x1920 or edit/style "output")')
     b.add_argument('--dry-run', action='store_true', help='gates + graphics + the plan of Resolve calls; no Resolve')
     b.add_argument('--owner', help='lock owner name (default $REEL_OWNER or reel-build:<folder>)')
     b.add_argument('--force', action='store_true', help='replace an existing <id>_<version>.mp4')
@@ -2277,6 +2931,32 @@ def parser():
     q.add_argument('--edit', required=True)
     q.add_argument('--ass', help='captions.ass (default: the newest one build made for this edit)')
     q.add_argument('--style', help='reel-style.json (cover color, banned-words file)')
+
+    dr = sub.add_parser('doctor', help='is Resolve ready to build? Each problem with its fix, in seconds',
+                        description='Read-only. Checks the app, the scripting switch, a live answer (with a time '
+                                    'limit, so an open dialog cannot hang it), the build lock, disk space and, with '
+                                    '--style, the LUT and fonts. Never opens Resolve. Exit 0 ready, 3 not ready.')
+    dr.add_argument('--style', help="business reel-style.json: also checks its LUT, node template and fonts")
+
+    ap2 = sub.add_parser('apply', help="put the reviewer's keep / change / drop taps into edit.json",
+                         description='Reads the job file of the review page (its cuts and cuts_plan). A dropped cut is '
+                                     'removed, cutaways stay on their words, wide and tight are swapped where a new '
+                                     'join would show. Prints what is left for the editor. Then build the next version. '
+                                     'Exit 0 ok, 2 if a tapped source no longer matches the reviewed version.')
+    ap2.add_argument('--edit', required=True)
+    ap2.add_argument('--answers', required=True, help='job JSON from the review page: {"id", "cuts_plan", "cuts": '
+                                                      '[{"k", "action": keep|change|drop, "note"}]}')
+
+    rd = sub.add_parser('round', help='claim a review job, apply drops, check changes, build and resubmit',
+                        description='Use --review CMD --client ID --job JOBID or --job-file JOB.json (offline). '
+                                    'Exit 10: edit the plan using the printed todo, then run the same command.')
+    rd.add_argument('--review', help='review CLI command, split as argv without a shell')
+    rd.add_argument('--client')
+    rd.add_argument('--job')
+    rd.add_argument('--job-file', help='local job JSON; never claim or submit')
+    rd.add_argument('--editor', default='reel-editor', help='claim and submit under this name')
+    rd.add_argument('--editor-cmd', help='local argv with {todo}; runs in the work folder, 30 minute limit')
+    rd.add_argument('--no-submit', action='store_true', help='stop after the checked build')
 
     lk = sub.add_parser('lock', help='cross-session Resolve lock (~/.cache/reel/resolve.lock)',
                         description='One Resolve, several sessions. acquire fails with the holder while it is held '
@@ -2295,7 +2975,10 @@ def main(argv=None):
     if a.cmd != 'lock':
         ensure_python()
     try:
-        return {'prep': cmd_prep, 'build': cmd_build, 'qa': cmd_qa, 'lock': cmd_lock}[a.cmd](a)
+        if a.cmd == 'round':
+            return load_module('reel_round', SCRIPTS / 'round.py').run(a, cut_review(), normalize, spoken, parser, cmd_build)
+        return {'prep': cmd_prep, 'build': cmd_build, 'qa': cmd_qa, 'lock': cmd_lock, 'doctor': cmd_doctor,
+                'apply': cmd_apply}[a.cmd](a)
     except GateError as e:
         log(f'FAIL {e}')
         return 2

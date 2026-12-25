@@ -7,14 +7,12 @@ Two checks on a cut plan (shape: ../resources/cut.example.json):
           spine join is hidden: under a cutaway, at a camera switch, or at a framing change
           (a punch-in). An exposed same-angle, same-framing join is a jump cut. Exit 3 on FAIL.
 
-  edges   Every spine edge sits in true silence on the full-band 48 kHz audio AND on a
-          >2.5 kHz band (the band that carries s, f and th, which 8 kHz energy maps miss).
-          In-edges may only move earlier and out-edges only later (keep more, never less),
-          up to --max-move s. Prints a proposal per edge; --fix writes the clean moves back
-          into the plan. An edge with no silence in reach (two words run together) is
-          reported: cut at the quietest 10 ms and give that clip a 1-frame audio fade.
-          Exit 3 while any edge needs attention. `reel.py build` puts such a waived edge in the
-          dip between the two words itself (word_gap): a waiver never keeps half a word.
+  edges   Check the full-band 48 kHz audio AND the >2.5 kHz band that carries s, f and th.
+          Find silence first, then a sustained dip under the voice. In-edges may only move
+          earlier and out-edges only later (keep more, never less), up to --max-move s.
+          Prints a proposal per edge; --fix writes the clean moves back into the plan.
+          Exit 3 while any edge needs attention. Only run-together words need a waiver
+          in `reel.py build`, which adds a 1-frame fade on dips and waived edges.
 
 Times: spine in/out are SOURCE seconds of that segment's audio; cutaways are RECORD
 (timeline) seconds, with the spine starting at lead_s.
@@ -25,19 +23,29 @@ Times: spine in/out are SOURCE seconds of that segment's audio; cutaways are REC
 Needs ffmpeg on PATH; `edges` also needs numpy.
 """
 import argparse
+import hashlib
 import json
+import math
 import subprocess
 import sys
+import tempfile
+import zipfile
+from pathlib import Path
 
 SR = 48000
 WIN = 0.01          # envelope window, s
 QUIET = 4.0         # quiet = under QUIET x the file's noise floor, on both bands
 HOLD = 6            # windows of quiet needed on the removed side (60 ms)
 HP_HZ = 2500
+FLOOR = 8           # percentile over the whole file, not just the cut
+SMOOTH = 3          # windows for speech and dip levels
+DIP_DB = 12         # dB below this segment's voice
+DIP_HOLD = 3        # a single low window can be a glitch
 RISE = 8.0          # dB over the dip that means the next word has started
 NEAR = 3.0          # dB: close enough to the bottom of the dip
 STILL = 8.0         # dB over the noise floor: already quiet, no need to go further
 BURST = 15          # windows: the longest puff that ends a word (a released t, k or p, a final s)
+PAUSE = 10          # windows: after a pause this long even a short sound is another word
 
 
 def load(path):
@@ -111,115 +119,223 @@ def decode(path):
     return np.frombuffer(raw, np.float32)
 
 
-def quiet_map(a):
+def _maps(a):
+    """One full-file FFT for both gates. Keep 10 ms power too, for prep's valley dB."""
     import numpy as np
+    w = int(WIN * SR)
+
+    def power(x):
+        x = x[:len(x) // w * w].reshape(-1, w)
+        return (x * x).mean(1)
+
     spec = np.fft.rfft(a)
     spec[:int(HP_HZ * len(a) / SR)] = 0
     hf = np.fft.irfft(spec, len(a))
-    w = int(WIN * SR)
+    del spec
+    high = power(hf)
+    del hf
+    full = power(a)
 
-    def env(x):
-        n = len(x) // w
-        x = x[:n * w].reshape(n, w)
-        return np.sqrt((x * x).mean(1))
-    ef, eh = env(a), env(hf)
-    return (ef < QUIET * np.percentile(ef, 8)) & (eh < QUIET * np.percentile(eh, 8))
+    def quiet(p):
+        rms = np.sqrt(p)
+        return rms < QUIET * np.percentile(rms, FLOOR)
+
+    def level(p):
+        p = np.convolve(np.pad(p, SMOOTH // 2, mode='edge'), np.ones(SMOOTH) / SMOOTH, 'valid')
+        db = 10 * np.log10(p + 1e-12)
+        return db - np.percentile(db, FLOOR)
+
+    return quiet(full) & quiet(high), np.maximum(level(full), level(high)), full
 
 
 def loudness(a):
-    """Per 10 ms: dB above the noise floor, the louder of the full band and the >2.5 kHz band
-    (so a trailing s, f or th still counts as the word), smoothed over 30 ms."""
+    """Smoothed dB above the floor, the louder of the two bands (so a trailing s counts)."""
+    return _maps(a)[1]
+
+
+_MAPS = {}
+
+
+def audio_maps(path, cache=None):
+    """Decode once per source revision. A missing, damaged or read-only cache is optional."""
     import numpy as np
-    spec = np.fft.rfft(a)
-    spec[:int(HP_HZ * len(a) / SR)] = 0
-    hf = np.fft.irfft(spec, len(a))
-    w = int(WIN * SR)
+    src = Path(path).resolve()
+    st = src.stat()
+    key = (str(src), st.st_size, st.st_mtime_ns, SR, WIN, HP_HZ, QUIET, FLOOR, SMOOTH)
+    maps = _MAPS.get(key)
+    if cache is not None:
+        tag = hashlib.sha256(json.dumps(key).encode()).hexdigest()[:24]
+        dest = Path(cache) / f'edges-{tag}.npz'
+    if maps is not None and (cache is None or dest.is_file()):
+        return maps
+    if cache is not None and maps is None:
+        try:
+            with np.load(dest, allow_pickle=False) as data:
+                q, level, power = data['quiet'], data['level'], data['power']
+                if (q.ndim == 1 and q.size and q.shape == level.shape == power.shape
+                        and q.dtype == bool and level.dtype.kind == power.dtype.kind == 'f'
+                        and np.isfinite(level).all() and np.isfinite(power).all()):
+                    _MAPS[key] = q, level, power
+                    return _MAPS[key]
+        except (OSError, ValueError, EOFError, KeyError, TypeError, zipfile.BadZipFile):
+            pass
+    if maps is None:
+        maps = _MAPS[key] = _maps(decode(str(src)))
+    if cache is not None:
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            f = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
+            tmp = Path(f.name)
+            try:
+                with f:
+                    np.savez(f, quiet=maps[0], level=maps[1], power=maps[2])
+                tmp.replace(dest)
+            finally:
+                tmp.unlink(missing_ok=True)
+        except OSError:
+            pass                         # standalone QA may not be able to write beside the video
+    return maps
 
-    def level(x):
-        n = len(x) // w
-        p = (x[:n * w].reshape(n, w) ** 2).mean(1)
-        p = np.convolve(np.pad(p, 1, mode='edge'), np.ones(3) / 3, 'valid')
-        db = 10 * np.log10(p + 1e-12)
-        return db - np.percentile(db, 8)
-    return np.maximum(level(a), level(hf))
+
+def paused(level, q, k):
+    """Is the sound near window k after a real pause? True silence may vary in level; a noisy pause
+    must be flat. The smoothed onset is up to two windows from the raw one, and rising room tone can
+    look like an onset, so take the whole run of raw silence around k."""
+    if q is not None:
+        for j in (k - 1, k, k + 1):
+            if 0 <= j < len(q) and q[j]:
+                a = b = j
+                while a > 0 and q[a - 1] and j - a < PAUSE:
+                    a -= 1
+                while b + 1 < len(q) and q[b + 1] and b - j < PAUSE:
+                    b += 1
+                if b - a + 1 >= PAUSE:
+                    return True
+    calm = level[max(0, k - (PAUSE - SMOOTH + 1)):k]          # smoothing takes one window at each end
+    return len(calm) == PAUSE - SMOOTH + 1 and max(calm) <= max(min(calm) + NEAR, STILL)
 
 
-def reach(level, t, side, max_move=0.40):
+def reach(level, t, side, max_move=0.40, q=None):
     """Walk away from the kept words (side +1: an out-edge goes later; -1: an in-edge goes earlier)
     until the next sound starts: RISE dB over the lowest level so far. Returns (levels walked, start
     of the dip, its lowest level); an edge must never move past the levels walked."""
-    n, k0, seen = len(level), round(t / WIN), []
-    for d in range(int(round(max_move / WIN)) + 1):
-        k = k0 + d * side if side > 0 else k0 - d - 1       # the window on the removed side
-        if not 0 <= k < n:
-            break
-        seen.append(float(level[k]))
+    k0 = round(t / WIN)
+    if not 0 <= k0 <= len(level):
+        return [], 0, None
+    away = level[k0:] if side > 0 else level[:k0][::-1]
+    steps = math.floor((max_move + side * (t - k0 * WIN)) / WIN + 1e-9)
+    stop = min(len(away), steps + 1)
+    # The move is bounded, but the evidence is not. Even a closure at the limit
+    # may have a puff after it, and the next build must see the same consonant.
+    scan = min(len(away), stop + PAUSE) if side > 0 else stop
+    seen = away[:scan + BURST + HOLD] if side > 0 else away[:stop]
     start, low, d = 0, None, 0
-    while d < len(seen):
+    while d < scan:
         if low is not None and seen[d] > low + RISE:
-            # A short puff with quiet after it is a final s or a released t, k or p: still this word.
-            # The first sound of the next word has that word right behind it.
             calm = max(low + NEAR, STILL)
-            back = next((j for j in range(d, min(d + BURST, len(seen) - HOLD))
+            k = k0 + d
+            # Judged on the pause itself, not on `low`, so the start of the search cannot change it.
+            if side < 0 or paused(level, q, k):
+                break
+            back = next((j for j in range(d + 1, min(d + BURST, len(seen) - HOLD) + 1)
                          if max(seen[j:j + HOLD]) <= calm), None)
-            if side < 0 or back is None:
-                return seen[:d], start, low
+            if back is None:
+                break
+            if back >= stop:             # cannot keep the consonant inside the allowed move
+                return [], 0, None
             start, low, d = back, seen[back], back
             continue
-        low = seen[d] if low is None else min(low, seen[d])
+        if d < stop:
+            low = seen[d] if low is None else min(low, seen[d])
         d += 1
-    return seen, start, low
+    return seen[:min(d, stop)], start, low
 
 
-def word_gap(level, t, side, max_move=0.40):
+def word_gap(level, t, side, max_move=0.40, walk=None, q=None):
     """The dip between two words that run together: where an edge with no true silence goes.
 
     Transcript times end a word early (a decaying vowel, a final s), so go to the nearest point
     before the next sound that is quiet or within NEAR dB of the dip's lowest level. Keeps more,
     never less. Returns source seconds (t itself when it is fine)."""
-    seen, start, low = reach(level, t, side, max_move)
+    seen, start, low = walk if walk is not None else reach(level, t, side, max_move, q)
     if low is None:
         return t
     d = next(i for i in range(start, len(seen)) if seen[i] <= max(low + NEAR, STILL))
     return t if d == 0 else round((round(t / WIN) + d * side) * WIN, 2)
 
 
-def check_edges(plan, path, fix, max_move):
-    maps, bad, moved = {}, 0, 0
+def _candidate(q, level, t, side, limit, max_move, back):
+    """Frame rounding may have put the bottom just inside the kept side. Look there too."""
+    k = round(t / WIN)
+    if side < 0 and k >= HOLD and q[k - HOLD:k].all():
+        return 'silence', t, False       # already on silence: a click just inside must not hide it
+    inside = min(back, max(0, k if side > 0 else len(q) - k))
+    k -= side * inside
+    origin = round(k * WIN, 2)
+    walk = reach(level, origin, side, max_move + side * (t - origin), q)
+    seen, start, low = walk
+    for d in range(start, len(seen)):
+        j = k + side * d
+        i = j if side > 0 else j - HOLD
+        if i >= 0 and i + HOLD <= len(q) and q[i:i + HOLD].all():
+            kind, target = 'silence', round(j * WIN, 2)
+            break
+    else:
+        target = word_gap(level, origin, side, walk=walk)
+        dip = low is not None and low <= limit and any(
+            max(seen[i:i + DIP_HOLD]) <= limit for i in range(start, len(seen) - DIP_HOLD + 1))
+        kind = 'dip' if dip else 'run-together'
+    if (target - t) * side <= 0 or target == origin:
+        target = t
+    return kind, target, start > inside
+
+
+def segment_edges(q, level, a, b, sides, max_move, fps=None):
+    """Silence or a sustained drop below this segment's voice, never past the next sound."""
+    import numpy as np
+    kept = level[max(0, round(a / WIN)):round(b / WIN)]
+    limit = np.percentile(kept, 85) - DIP_DB if len(kept) else -math.inf
+    back = math.ceil(1 / (fps * WIN)) if fps else 0
+    edges = {}
+    for key in sides:
+        t, side = (a, -1) if key == 'in' else (b, 1)
+        kind, target, final_puff = _candidate(q, level, t, side, limit, max_move, back)
+        if fps and target != t and not final_puff:
+            # A fresh 400 ms search can see a deeper dip beyond the original horizon.
+            # Keep an already selected frame unless it would chop off a final consonant.
+            for f in range(1, math.ceil(max_move * fps) + 1):
+                prev = t - side * f / fps
+                if not a < prev < b:
+                    break
+                prior, point, _ = _candidate(q, level, prev, side, limit, max_move, back)
+                if point == prev or (prior == 'run-together' and kind != prior):
+                    continue
+                if 0 <= (t - point) * side * fps < 1:
+                    kind, target = prior, t
+                    break
+        edges[key] = kind, target
+    return edges
+
+
+def check_edges(plan, path, fix, max_move, cache=None):
+    bad, moved = 0, 0
     for n, s in enumerate(plan['spine'], 1):
         src = s.get('audio') or plan.get('audio')
         if not src:
             sys.exit(f'K{n:02d}: no "audio" on the segment or the plan')
-        if src not in maps:
-            a = decode(src)
-            maps[src] = quiet_map(a), loudness(a)
-        q, level = maps[src]
-
-        def clean(k, side):             # side -1: quiet before an in-edge; +1: quiet after an out-edge
-            if k - HOLD < 0 or k + HOLD > len(q):
-                return False
-            return bool(q[k - HOLD:k].all() if side < 0 else q[k:k + HOLD].all())
-
-        def find(t, side):
-            k0 = round(t / WIN)
-            if clean(k0, side):
-                return round(k0 * WIN, 2), 0.0
-            for d in range(len(reach(level, t, side, max_move)[0])):     # never over another word
-                if clean(k0 + d * side, side):
-                    return round((k0 + d * side) * WIN, 2), round(d * WIN, 2)
-            return None, None
-
+        q, level, _ = audio_maps(src, cache)
+        edges = segment_edges(q, level, s['in'], s['out'], ('in', 'out'), max_move)
         line = []
-        for key, side, word in (('in', -1, 'earlier'), ('out', 1, 'later')):
-            t, d = find(s[key], side)
-            if t is None:
+        for key, (kind, t) in edges.items():
+            old = s[key]
+            if kind == 'run-together':
                 bad += 1
-                line.append(f'{key} {s[key]:8.2f} NO CLEAN EDGE: quietest 10 ms + 1-frame audio fade')
-            elif d == 0:
-                line.append(f'{key} {s[key]:8.2f} ok')
+                line.append(f'{key} {old:8.2f} NO CLEAN EDGE: words run together; move the cut to a pause')
+            elif t == old:
+                line.append(f'{key} {old:8.2f} ok ({kind})')
             else:
                 bad += 1
-                line.append(f'{key} {s[key]:8.2f} -> {t:.2f} ({word} {d:.2f})')
+                line.append(f'{key} {old:8.2f} -> {t:.2f} ({kind}, {abs(t - old):.2f} s)')
                 if fix:
                     s[key] = t
                     moved += 1

@@ -5,6 +5,25 @@ Plain-language history of the 1610 Marketing Toolkit. Newest first.
 ## 2026-12-25
 - Reel bench report: wide tables now scroll inside their own box and the contact sheet fits the screen, so the page no longer scrolls sideways.
 - mkt-kit: if your machine has a marketing reference library, the assistant now writes its own draft first and uses the library after that to find what is false, unsafe or missing. In one small blind test this beat a draft made without the library.
+- mkt-kit: before it opens that library, the assistant now checks its own draft first, then reads only the few notes for the job.
+
+## 2026-12-24
+- One command now makes the next version of a reel from the answers on the review page (`reel.py round`). It takes out the dropped cuts by itself, puts each note on the cut it is about, gives an editor only what is asked, checks that every request was done or has a reason, builds, and sends the new version. The page marks what is new or changed. Cuts you left alone keep the same frames and the same color.
+- A change to a reel is faster on the ffmpeg route: only the changed pieces are drawn again, and the finished file is not encoded a second and third time.
+- Fewer cuts need a hand exception. An edge between two words may now sit in a clear dip of the sound, so room noise no longer stops the build. When two cuts of one take meet in the same breath, the take now runs on instead of stopping the build, and a picture keeps covering the same words when the cuts under it move. On fourteen real cut plans the number of hand exceptions went from 89 to 8.
+- Captions no longer lose a word at the start or end of a cut, or when the hook plays again later. A long cover title wraps instead of running out of the frame.
+- Two reels can be drawn at the same time: they take turns piece by piece, so a small change does not wait for a full reel.
+- The take check now finds each topic in a long recording, groups the retakes of the same topic, and names the best one (`topics.json`). The edit starts from that window.
+- DaVinci Resolve is marked "not ready" for work without a person. A Resolve build stops with a message until one build with a person at the screen has worked. Use the ffmpeg route.
+
+## 2026-12-23
+- One edit plan for reels. The same plan now builds in DaVinci Resolve or with ffmpeg: same cuts, framing, corner box, color, captions and checks. You no longer need Resolve open to finish a talking reel, and moving a piece from one to the other needs no rework.
+- Cut-by-cut review. Each build writes a list of its cuts. On a review page that takes it, you tap keep, change or drop for each cut; the dropped cuts leave the plan and the rest closes up, with no retyping.
+- `reel.py doctor` says in a second if Resolve is ready, and what to fix. A build no longer does minutes of work before it finds that Resolve is closed.
+- The cover check no longer fails a good cover. It now looks for the cover's own letters in the picture, not for contrast.
+- A photo can be a cutaway: name the image in the plan and the build makes a slow push from it. The B-roll search can also use a cataloged picture library, and takes only pictures that anyone may use.
+- Reels can show the speaker in a corner box over a screen recording, and can be delivered in 4K. New edit rules: a dark pad behind text on busy footage, no one-frame flashes, show the screen, one idea per short.
+- Reference reels can now be edit plans, compared with the approved render for picture and color.
 
 ## 2026-12-21
 - seo-kit: each business can keep its own Search Console sign-in. Set `SEO_GSC_TOKEN` to a token path for that business.

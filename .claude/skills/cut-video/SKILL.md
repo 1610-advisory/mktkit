@@ -8,11 +8,11 @@ description: >
   pack. Use when the user says "cut this reel", "edit the video", "in-house
   cut", "cut-video", "rough cut from the brief", "edit lab", "overnight cut",
   "execute the edit lab", "finish this reel", "render the talking cut", or
-  runs the queue ("cut the next N"). This is the ffmpeg route: when the tool
-  is not named, pick between it and resolve-reel with references/edit-route.md
-  (batches and unattended runs point here; editable projects point to Resolve).
+  runs the queue ("cut the next N"). This is the reel-manifest engine: a new
+  talking reel goes through resolve-reel's reel.py, which draws one plan in
+  Resolve or with ffmpeg; see references/edit-route.md.
 metadata:
-  version: 2.2.0
+  version: 2.3.0
 ---
 
 # Cut Video: the reel factory
@@ -40,7 +40,7 @@ This skill is model-agnostic and harness-agnostic: plain files, Python 3.10+, ff
 
 Building the reel inside DaVinci Resolve instead (color-managed grade, look LUTs, look-review pages)? Sibling skill `resolve-reel`; it reuses this skill's caption, safe-zone and QA code.
 
-**Pick the route before you cut.** Read `references/edit-route.md` (toolkit root): the business's `edit_route` preference, the hard limits (headless → ffmpeg; wordless montage → Resolve), and the task signals. Recommend one route with the reason; ask once only when it is unclear.
+**A new talking reel? Use `edit.json`, not a manifest.** `../resolve-reel/scripts/reel.py build --route ffmpeg` needs no Resolve, and has what a manifest does not: wide / tight framing, the corner box, per-shot grade, and taps from the review page. Stay in this skill for a piece or fixture that already has a manifest or an `insert`. The choice between Resolve and ffmpeg: `references/edit-route.md` (toolkit root).
 
 Client-specific inputs live in the **client's** repo, never here: LUT and crop recipe (`resources/video-pipeline/README.md`), fonts and colors (`knowledge/DESIGN.md`), a style profile, a banned-words list, fixtures.
 

@@ -10,7 +10,7 @@ description: >
   library", "build the B-roll index", "the punch does not match what he
   says", or a reel manifest has punches with a line but no path.
 metadata:
-  version: 1.0.0
+  version: 1.1.0
 ---
 
 # Reel B-roll
@@ -39,6 +39,7 @@ python3 <skill>/scripts/broll-index.py \
 
 - Responsive size variants (`-640`, `-1024`) are skipped when the base image exists.
 - Captions come from the website's alt text and page titles (`--captions-from-alt`) or a CSV/JSON you provide. Filenames alone carry almost no subject words; without captions or `--clip` embeddings the search has no evidence and says so.
+- `--media-library DIR` adds a cataloged picture library (`graph.json` + `images/`, each picture with a rights field): its titles and notes become the captions, and only cc0 and us-public-domain pictures go in. It can stand alone (a separate index for old photos and art) or beside `--root`. These are real pictures of the thing, not of this business: say so in `shows`, and rule 2 (a person confirms a still) holds.
 - `--clip` embeds every image with an open-source text-image model when `open_clip` and `torch` are installed (Apple Silicon `mps` or CPU). Run it with the Python that has torch. Cosine scores around 0.30 and above are real matches for this model.
 - The index is a JSON file the business owns (keep it in the client repo or a cache dir, never in this toolkit).
 

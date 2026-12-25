@@ -12,18 +12,20 @@ written. Exit 0 done, 2 bad input or no takes, 3 when --fail-on trips.
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
 import subprocess
 import sys
 import tempfile
+from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 HERE = Path(__file__).resolve().parent
 PROMPT_PATH = HERE.parent / "resources" / "judge-prompt.md"
 EXAMPLE_CONFIG = HERE.parent / "resources" / "take-check.example.json"
@@ -66,6 +68,7 @@ DEFAULTS = {
     "min_line_s": 1.5,
     "min_words": 4,
     "min_window_s": 8,
+    "max_part_s": 240,
     "fillers_per_min_max": 4,
     "low_confidence_max": 0.15,
     "low_word_prob": 0.5,
@@ -101,6 +104,7 @@ SENTENCE_END = (".", "?", "!", ";")
 SPOKEN_END = (".", "?", "!")
 MAX_WINDOWS = 3
 WINDOW_SLACK_S = 0.5  # a snapped window may be this much under the minimum
+TIME_SLACK_S = 5.0    # a judged time may miss the speech it was shown by this much
 _SUFFIX = re.compile(r"-(?:Take\d+|BCam|PRIMARY|Phone|False-Start)$")
 _VIDEO_EXTS = (".MP4", ".mp4", ".MOV", ".mov")
 CACHE_DIRNAME = ".judge-cache"
@@ -125,6 +129,9 @@ def load_config(path):
     for key in DEFAULTS:
         if key in block:
             cfg[key] = block[key]
+    limit = cfg["max_part_s"]
+    if type(limit) not in (int, float) or not math.isfinite(limit) or limit <= 0:
+        raise InputError("max_part_s must be a positive number")
     cfg["_unknown"] = unknown
     return cfg
 
@@ -249,26 +256,21 @@ def find_restarts(words, norms, cfg):
     return found
 
 
-def sentences_of(words):
-    groups = []
-    buf = []
-    for word in words:
-        buf.append(word)
-        raw = str(word.get("word", "")).rstrip()
-        if raw.endswith(SENTENCE_END):
-            groups.append(buf)
-            buf = []
-    if buf:
-        groups.append(buf)
+def sentences_of(words, pause_s=2.5):
+    """Whisper can miss minutes of punctuation. A stop separates speech but is not a clean end."""
     out = []
-    for buf in groups:
-        raw_last = str(buf[-1].get("word", "")).rstrip()
+    start = 0
+    for i, word in enumerate(words):
+        complete = str(word["word"]).rstrip().endswith(SENTENCE_END)
+        if not complete and i + 1 < len(words):
+            if float(words[i + 1]["start"]) - float(word["end"]) < pause_s:
+                continue
         out.append({
-            "text": "".join(str(w.get("word", "")) for w in buf).strip(),
-            "start": r3(buf[0]["start"]),
-            "end": r3(buf[-1]["end"]),
-            "complete": raw_last.endswith(SENTENCE_END),
+            "text": "".join(str(words[j]["word"]) for j in range(start, i + 1)).strip(),
+            "start": r3(words[start]["start"]), "end": r3(word["end"]), "complete": complete,
+            "word_count": i - start + 1,
         })
+        start = i + 1
     return out
 
 
@@ -334,9 +336,9 @@ def measure(words, norms, cfg, kind, clean_in):
     restart_rate = None if span <= 0 else len(restarts) / minutes
 
     hook = None
-    for sent in sentences_of(words):
-        if sent["complete"] and float(sent["end"]) > clean_in + 1e-6:
-            hook = float(sent["end"]) - clean_in
+    for word in words:
+        if str(word["word"]).rstrip().endswith(SENTENCE_END) and r3(word["end"]) > clean_in + 1e-6:
+            hook = r3(word["end"]) - clean_in
             break
     if hook is None:
         hook = speech_end - clean_in
@@ -488,10 +490,47 @@ def analyze(data, cfg, video_duration=None, stem="", kind=None):
         "silent_reason": silent_reason,
     }
     return {
-        "metrics": metrics, "flags": flags, "sentences": sentences_of(words), "words": words,
+        "metrics": metrics, "flags": flags, "words": words,
+        "sentences": sentences_of(words, float(cfg["longest_pause_s"])),
         "norms": norms, "text": text, "metrics_verdict": level_of(flags), "silent": silent,
         "kind": take_kind, "kind_source": "flag" if kind else "inferred", "window_min_s": r3(window_min),
     }
+
+
+def judge_parts(analysis, cfg):
+    """Prefer a real pause; otherwise stop near the target without stranding a tiny tail."""
+    limit = cfg["max_part_s"]
+    if analysis["metrics"]["speaking_span_s"] <= limit:
+        return []
+    sentences, words = analysis["sentences"], analysis["words"]
+    floor = limit * 0.375  # 90 s at the default 4 min
+    pause = float(cfg["longest_pause_s"])
+    parts = []
+    lo = word_lo = 0
+    while lo < len(sentences):
+        start = sentences[lo]["start"]
+        hi = len(sentences)
+        if sentences[-1]["end"] - start > limit and lo + 1 < hi:
+            target = min(limit * 0.85, (sentences[-1]["end"] - start) - floor)
+            best = ()
+            for i in range(lo + 1, hi):
+                duration = sentences[i - 1]["end"] - start
+                if duration > limit and best:
+                    break
+                gap = sentences[i]["start"] - sentences[i - 1]["end"]
+                enough = duration >= floor and sentences[-1]["end"] - sentences[i]["start"] >= floor
+                best = max(best, (enough, gap if gap >= pause else 0,
+                                  -abs(duration - target), i))
+            hi = best[-1]
+        word_hi = word_lo + sum(sentences[j]["word_count"] for j in range(lo, hi))
+        data = {"segments": [{"words": words[word_lo:word_hi]}]}
+        parts.append({"_analysis": analyze(data, cfg, kind=analysis["kind"]),
+                      "before": sentences[lo - 1]["text"][-200:] if lo else None,
+                      "after": sentences[hi]["text"][:200] if hi < len(sentences) else None})
+        lo, word_lo = hi, word_hi
+    for i, part in enumerate(parts, 1):
+        part["label"] = f"Part {i} of {len(parts)}"
+    return parts
 
 
 def window_flags(analysis, cfg, t_in, t_out):
@@ -551,23 +590,29 @@ def group_results(rows):
     return {key: value for key, value in groups.items() if len(value) > 1}
 
 
-def extract_json(text):
+def extract_json(text, validate):
     if not text:
         raise ValueError("empty judge reply")
     decoder = json.JSONDecoder()
-    start = 0
-    while True:
-        i = text.find("{", start)
-        if i < 0:
-            raise ValueError("no JSON object in reply")
+    error = None
+    incomplete = None
+    for match in re.finditer("{", text):
         try:
-            obj, _ = decoder.raw_decode(text[i:])
-        except json.JSONDecodeError:
-            start = i + 1
+            obj, _ = decoder.raw_decode(text, match.start())
+        except json.JSONDecodeError as e:
+            if incomplete is None and e.msg.startswith("Unterminated string"):
+                incomplete = match.start()
             continue
-        if isinstance(obj, dict):
-            return obj
-        start = i + 1
+        try:
+            return validate(obj)
+        except ValueError as e:
+            error = error or str(e)
+    # Some judges omit the last quote on the reason. Prefer an intact reply above.
+    if incomplete is not None:
+        tail = text[incomplete:].rstrip().removesuffix("```").rstrip()
+        if tail.endswith("}"):
+            return validate(json.loads(tail[:-1] + '"}'))
+    raise ValueError(error or "no JSON object in reply")
 
 
 def _score(value, name):
@@ -582,7 +627,7 @@ def _score(value, name):
 
 
 def _num(value, name):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError(f"{name} must be a number")
     return float(value)
 
@@ -620,6 +665,9 @@ def validate_judge(obj):
             "hook_quote": _quote_or_none(win.get("hook_quote"), f"windows[{i}].hook_quote"),
             "payoff_quote": _quote_or_none(win.get("payoff_quote"), f"windows[{i}].payoff_quote"),
             "score": _score(win["score"], f"windows[{i}].score"),
+            "continues_before": win.get("continues_before") is True,
+            "continues_after": win.get("continues_after") is True,
+            "judged": True,
         })
     if not isinstance(obj["problems"], list):
         raise ValueError("problems must be a list")
@@ -630,7 +678,7 @@ def validate_judge(obj):
         for key in ("type", "quote", "start", "end", "note"):
             if key not in problem:
                 raise ValueError(f"problems[{i}].{key} missing")
-        if problem["type"] not in PROBLEM_TYPES:
+        if not isinstance(problem["type"], str) or problem["type"] not in PROBLEM_TYPES:
             raise ValueError(f"problems[{i}].type invalid")
         if not isinstance(problem["quote"], str) or not problem["quote"].strip():
             raise ValueError(f"problems[{i}].quote must be a non-empty string")
@@ -643,9 +691,9 @@ def validate_judge(obj):
             "end": _num(problem["end"], f"problems[{i}].end"),
             "note": problem["note"],
         })
-    if obj["verdict"] not in VERDICTS:
+    if not isinstance(obj["verdict"], str) or obj["verdict"] not in VERDICTS:
         raise ValueError("verdict invalid")
-    if obj["use"] not in USES:
+    if not isinstance(obj["use"], str) or obj["use"] not in USES:
         raise ValueError("use invalid")
     if not isinstance(obj["reason"], str) or not obj["reason"].strip():
         raise ValueError("reason must be a non-empty string")
@@ -658,6 +706,20 @@ def validate_judge(obj):
         "use": obj["use"],
         "reason": obj["reason"].strip(),
     }
+
+
+def check_times(obj, analysis):
+    """A judge that counts from the start of its part gives times outside it. Snapping those would
+    make a window it never chose, so ask again instead."""
+    m = analysis["metrics"]
+    lo, hi = m["speech_start"] - TIME_SLACK_S, m["speech_end"] + TIME_SLACK_S
+    spans = [(f"windows[{i}]", w["in"], w["out"]) for i, w in enumerate(obj["windows"])]
+    spans += [(f"problems[{i}]", p["start"], p["end"]) for i, p in enumerate(obj["problems"])]
+    for name, start, end in spans:
+        if not lo <= start <= end <= hi:
+            raise ValueError(f"{name} is not inside {m['speech_start']:.1f}-{m['speech_end']:.1f} s; "
+                             "use the absolute source times of the numbered sentences")
+    return obj
 
 
 def quote_ok(quote, normalized_text):
@@ -685,18 +747,10 @@ def overlaps(a_start, a_end, b_start, b_end):
     return a_start < b_end - 1e-6 and b_start < a_end - 1e-6
 
 
-def finish_judge(reply, analysis):
-    """Validate, check quotes, snap times, pick the best window, enforce the verdict rules."""
-    obj = validate_judge(extract_json(reply))
+def clean_windows(obj, analysis):
+    """Snap and check the judge's claims against just the speech it saw."""
     words = analysis["words"]
-    normalized = norm_phrase(analysis.get("text") or "")
-    joined = norm_phrase("".join(str(w.get("word", "")) for w in words))
-    # Keep a quote if it sits in either the top-level text or the word stream.
-    blobs = [item for item in (normalized, joined) if item]
     dropped = []
-
-    def keep(quote):
-        return any(quote_ok(quote, item) for item in blobs)
 
     speech_start = float(words[0]["start"]) if words else 0.0
     speech_end = float(words[-1]["end"]) if words else 0.0
@@ -704,23 +758,25 @@ def finish_judge(reply, analysis):
 
     windows = []
     for i, win in enumerate(obj["windows"]):
-        for key in ("hook_quote", "payoff_quote"):
-            if win[key] is not None and not keep(win[key]):
-                dropped.append({"where": f"windows[{i}].{key}", "quote": win[key]})
-                win[key] = None
-        if words:
-            win["in"] = snap_in(win["in"], words, speech_start, speech_end)
-            win["out"] = snap_out(win["out"], words, speech_start, speech_end)
+        win["in"] = snap_in(win["in"], words, speech_start, speech_end)
+        win["out"] = snap_out(win["out"], words, speech_start, speech_end)
         if win["out"] <= win["in"] + 1e-6:
             dropped.append({"where": f"windows[{i}]", "quote": None, "reason": "out is not after in"})
             continue
         length = win["out"] - win["in"]
-        if length + WINDOW_SLACK_S < window_min:
+        if length + WINDOW_SLACK_S < window_min and not (win["continues_before"] or win["continues_after"]):
             dropped.append({
                 "where": f"windows[{i}]", "quote": None,
                 "reason": f"window {length:.1f}s is shorter than the {window_min:.1f}s minimum",
             })
             continue
+        if win["hook_quote"] or win["payoff_quote"]:
+            spoken = norm_phrase("".join(str(w["word"]) for w in words
+                                         if float(w["start"]) >= win["in"] and float(w["end"]) <= win["out"]))
+            for key in ("hook_quote", "payoff_quote"):
+                if win[key] and not quote_ok(win[key], spoken):
+                    dropped.append({"where": f"windows[{i}].{key}", "quote": win[key]})
+                    win[key] = None
         win["in"], win["out"], win["length_s"] = r3(win["in"]), r3(win["out"]), r3(length)
         win["_order"] = i
         windows.append(win)
@@ -729,21 +785,32 @@ def finish_judge(reply, analysis):
         dropped.append({"where": f"windows[{extra['_order']}]", "quote": None,
                         "reason": f"more than {MAX_WINDOWS} windows"})
     windows = sorted(windows[:MAX_WINDOWS], key=lambda w: w["in"])
-    best = max(windows, key=lambda w: (w["score"], -w["in"])) if windows else None
     for win in windows:
-        win["best"] = win is best
-        win.pop("_order", None)
+        win.pop("_order")
 
     kept = []
-    for i, problem in enumerate(obj["problems"]):
-        if keep(problem["quote"]):
-            kept.append(problem)
-        else:
-            dropped.append({"where": f"problems[{i}].quote", "quote": problem["quote"]})
-    for problem in kept:
-        if words:
+    if obj["problems"]:
+        normalized = norm_phrase(analysis["text"])
+        joined = None
+        for i, problem in enumerate(obj["problems"]):
+            if not quote_ok(problem["quote"], normalized):
+                if joined is None:
+                    joined = norm_phrase("".join(str(w["word"]) for w in words))
+                if not quote_ok(problem["quote"], joined):
+                    dropped.append({"where": f"problems[{i}].quote", "quote": problem["quote"]})
+                    continue
             problem["start"] = r3(snap_in(problem["start"], words, speech_start, speech_end))
             problem["end"] = r3(snap_out(problem["end"], words, speech_start, speech_end))
+            kept.append(problem)
+    obj.update(windows=windows, problems=kept)
+    return dropped
+
+
+def finish_judge(obj, windows, kept, best):
+    """Apply verdict rules once, after stitching the parts."""
+    for win in windows:
+        win["best"] = win is best
+    for problem in kept:
         problem["in_best_window"] = bool(best) and overlaps(
             problem["start"], max(problem["end"], problem["start"] + 0.01), best["in"], best["out"])
 
@@ -751,7 +818,9 @@ def finish_judge(reply, analysis):
     use = obj["use"]
     verdict = claimed
     corrections = []
-    if best is None:
+    if best is not None and not best["judged"]:
+        verdict = best["metrics_verdict"]
+    elif best is None:
         if verdict != "red":
             corrections.append(f"judge said {verdict} but there is no valid window: red")
         verdict = "red"
@@ -787,7 +856,7 @@ def finish_judge(reply, analysis):
         "suggested_out": None if best is None else best["out"],
         "structure_score": 1 if best is None else best["score"],
     }
-    return judge, dropped
+    return judge
 
 
 def best_window_of(judge):
@@ -826,11 +895,18 @@ def sentence_block(sentences):
     return "\n".join(lines)
 
 
-def build_prompt(analysis, context):
+def build_prompt(item, context):
+    analysis = item["_analysis"]
     template = PROMPT_PATH.read_text(encoding="utf-8")
+    part = ""
+    if item.get("label"):
+        part = (f"{item['label']}. Judge only the numbered sentences, using absolute source times. "
+                "These adjacent excerpts are context only, not part of the windows:\n"
+                f"Before: {item['before'] or '(start of take)'}\nAfter: {item['after'] or '(end of take)'}")
     window_min = analysis.get("window_min_s")
     return (
         template
+        .replace("{{PART}}", part)
         .replace("{{KIND}}", analysis["kind"])
         .replace("{{MIN_WINDOW}}", "0" if window_min is None else f"{float(window_min):.1f}")
         .replace("{{CONTEXT}}", context.strip() if context else "(none)")
@@ -895,8 +971,8 @@ def write_cache(path, reply, cmd):
         print(f"take-check: could not write judge cache {path}: {e}", file=sys.stderr)
 
 
-def judge_with_retry(prompt, cfg, runner=None, cache_dir=None):
-    """Return (validated obj, error, raw reply, cached)."""
+def judge_with_retry(prompt, cfg, runner=None, cache_dir=None, validate=validate_judge, attempts=2):
+    """Return (validated obj, error, cached)."""
     cmd = list(cfg["judge_cmd"])
     timeout = float(cfg["judge_timeout_s"])
     runner = runner or run_judge_process
@@ -906,12 +982,12 @@ def judge_with_retry(prompt, cfg, runner=None, cache_dir=None):
         hit = read_cache(cache_file)
         if hit is not None:
             try:
-                return validate_judge(extract_json(hit)), None, hit, True
+                return extract_json(hit, validate), None, True
             except ValueError:
                 pass
     last_error = "judge failed"
     current = prompt
-    for _attempt in (1, 2):
+    for _attempt in range(attempts):
         try:
             stdout, _stderr, code = runner(cmd, current, timeout)
         except (TimeoutError, OSError, RuntimeError) as e:
@@ -919,17 +995,17 @@ def judge_with_retry(prompt, cfg, runner=None, cache_dir=None):
             current = prompt + "\n\nReply with JSON only.\n"
             continue
         try:
-            obj = validate_judge(extract_json(stdout))
+            obj = extract_json(stdout, validate)
         except ValueError as e:
             last_error = str(e)
             if code not in (0, None) and not (stdout or "").strip():
                 last_error = f"judge exited {code}: {last_error}"
-            current = prompt + "\n\nReply with JSON only.\n"
+            current = f"{prompt}\n\nYour last reply was refused: {last_error[:300]}\nReply with JSON only.\n"
             continue
         if cache_file is not None:
             write_cache(cache_file, stdout, cmd)
-        return obj, None, stdout, False
-    return None, last_error, None, False
+        return obj, None, False
+    return None, last_error, False
 
 
 def metrics_use(analysis):
@@ -948,11 +1024,13 @@ def combine(record, cfg):
     analysis = record["_analysis"]
     judge = record.get("judge")
     record["window_flags"] = []
-    if judge and not record.get("judge_error"):
+    if judge:
         hard = "red" if any(f["level"] == "red" for f in analysis["flags"]) else "green"
         best = best_window_of(judge)
         soft = "green"
-        if best is not None:
+        if best is not None and not best["judged"]:
+            record["window_flags"] = best["flags"]
+        elif best is not None:
             # Soft metrics count only inside the window the editor will cut.
             record["window_flags"] = window_flags(analysis, cfg, best["in"], best["out"])
             soft = level_of(record["window_flags"])
@@ -1195,7 +1273,7 @@ def sort_key(record):
     )
 
 
-def render_report(records, calibration=None):
+def render_report(records, calibration=None, topics=()):
     ordered = sorted(records, key=sort_key)
     counts = {name: sum(1 for r in records if r["verdict"] == name) for name in ("red", "yellow", "green")}
     lines = [
@@ -1203,9 +1281,20 @@ def render_report(records, calibration=None):
         "",
         f"Scored {len(records)} takes. Red {counts['red']}, yellow {counts['yellow']}, green {counts['green']}.",
         "",
-        "| take | kind | length | verdict | use | in-out | hook | top reasons |",
-        "|---|---|---|---|---|---|---|---|",
+        "## Topics", "",
+        "| topic | best take | in-out | length | score | hook | other attempts |",
+        "|---|---|---|---|---|---|---|",
     ]
+    for topic in topics:
+        best = topic["best"]
+        others = "; ".join(f"`{cell(w['take'])}` {fmt_ts(w['in'])}-{fmt_ts(w['out'])}"
+                           for w in topic["other_attempts"])
+        lines.append(f"| {cell(topic['topic'])} | `{cell(best['take'])}` | "
+                     f"{fmt_ts(best['in'])}-{fmt_ts(best['out'])} | {fmt_ts(best['length_s'])} | "
+                     f"{best['score'] or 'unjudged'} | {cell(best['hook_quote'], 100)} | {others or '-'} |")
+    lines.extend(["", "## Takes", "",
+                  "| take | kind | length | verdict | use | in-out | hook | top reasons |",
+                  "|---|---|---|---|---|---|---|---|"])
     for record in ordered:
         inn = fmt_ts(record.get("suggested_in"))
         out = fmt_ts(record.get("suggested_out"))
@@ -1238,7 +1327,8 @@ def render_report(records, calibration=None):
             for win in windows:
                 mark = " (best)" if win.get("best") else ""
                 hook = f" Hook: \"{win['hook_quote']}\"" if win.get("hook_quote") else ""
-                lines.append(f"- {fmt_ts(win['in'])}-{fmt_ts(win['out'])} score {win['score']}{mark} — "
+                score = f"score {win['score']}" if win["judged"] else "unjudged"
+                lines.append(f"- {fmt_ts(win['in'])}-{fmt_ts(win['out'])} {score}{mark} — "
                              f"{win['idea']}{hook}")
             if windows:
                 lines.append("")
@@ -1340,15 +1430,81 @@ def public_record(record, path, video, cfg, context):
 
 
 def judge_job(item, cfg, context, runner, cache_dir=None):
-    prompt = build_prompt(item["_analysis"], context)
-    raw, error, reply, cached = judge_with_retry(prompt, cfg, runner=runner, cache_dir=cache_dir)
-    if error or raw is None:
-        return {"judge_error": error or "judge failed", "judge": None, "judge_dropped": [], "judge_cached": False}
-    try:
-        judge, dropped = finish_judge(reply if reply is not None else json.dumps(raw), item["_analysis"])
-    except ValueError as e:
-        return {"judge_error": str(e), "judge": None, "judge_dropped": [], "judge_cached": cached}
-    return {"judge": judge, "judge_error": None, "judge_dropped": dropped, "judge_cached": cached}
+    analysis = item["_analysis"]
+    obj, error, cached = judge_with_retry(build_prompt(item, context), cfg, runner, cache_dir,
+                                          lambda reply: check_times(validate_judge(reply), analysis))
+    dropped = clean_windows(obj, analysis) if obj else []
+    return {"reply": obj, "judge_error": error, "judge_dropped": dropped, "judge_cached": cached}
+
+
+def unjudged_part(part):
+    """Offer a place to look, not a made-up structure score."""
+    a = part["_analysis"]
+    m = a["metrics"]
+    window = {"in": m["speech_start"], "out": m["speech_end"], "length_s": m["speaking_span_s"],
+              "idea": f"{part['label']}: {cell(a['sentences'][0]['text'], 90)}",
+              "hook_quote": None, "payoff_quote": None, "score": None, "judged": False,
+              "metrics": m, "flags": a["flags"], "metrics_verdict": a["metrics_verdict"]}
+    return {"windows": [window], "problems": [], "verdict": None, "main_point": None,
+            "use": metrics_use(a), "reason": f"{part['label']}: metrics only"}
+
+
+def join_border(left, right, prev_end, next_start):
+    """Two halves of one idea, never two complete retakes."""
+    if not left["judged"] or not right["judged"]:
+        return False
+    if left["out"] < prev_end - WINDOW_SLACK_S or right["in"] > next_start + WINDOW_SLACK_S:
+        return False
+    flags = left["continues_after"], right["continues_before"]
+    if not all(flags) and not (any(flags) and norm_phrase(left["idea"]) == norm_phrase(right["idea"])):
+        return False
+    left["out"] = right["out"]
+    left["length_s"] = r3(left["out"] - left["in"])
+    left["hook_quote"] = left["hook_quote"] or right["hook_quote"]
+    left["payoff_quote"] = right["payoff_quote"] or left["payoff_quote"]
+    left["score"] = max(left["score"], right["score"])
+    left["continues_after"] = right["continues_after"]
+    return True
+
+
+def assemble(record):
+    parts = record.pop("_parts")
+    if not parts and not record.get("reply"):
+        return
+    if parts:
+        errors = [f"{p['label']}: {p['judge_error']}" for p in parts if p.get("judge_error")]
+        record["judge_error"] = "; ".join(errors) or None
+        record["judge_cached"] = all(p.get("judge_cached") for p in parts)
+        record["judge_dropped"] = [dict(d, part=p["label"]) for p in parts for d in p.get("judge_dropped", [])]
+    windows, problems = [], []
+    prev_end = None
+    for i, p in enumerate(parts or [record]):
+        obj = p.get("reply") or unjudged_part(p)
+        p["reply"] = obj
+        problems.extend(obj["problems"])
+        m = p["_analysis"]["metrics"]
+        for j, win in enumerate(obj["windows"]):
+            if j == 0 and windows and join_border(windows[-1], win, prev_end, m["speech_start"]):
+                continue
+            win["_part"] = i
+            windows.append(win)
+        prev_end = m["speech_end"]
+    # A short edge fragment is useful only if it joined its other half.
+    minimum = record["_analysis"]["window_min_s"]
+    for i in reversed(range(len(windows))):
+        win = windows[i]
+        if win["judged"] and win["length_s"] + WINDOW_SLACK_S < minimum:
+            record["judge_dropped"].append({"where": win["idea"], "reason": "short unjoined fragment"})
+            del windows[i]
+    best = max(windows, key=lambda w: (w["score"] or 0, -VERDICT_RANK.get(w.get("metrics_verdict"), 0),
+                                      -len(w.get("flags", ())), -w["in"]), default=None)
+    obj = (parts or [record])[best["_part"] if best else 0]["reply"]
+    for win in windows:
+        del win["_part"]
+    record["judge"] = finish_judge(obj, windows, problems, best)
+    if len(parts) == 1 and best and not best["judged"]:
+        # With no sentence break there is no honest shorter recommendation.
+        record["judge"].update(suggested_in=None, suggested_out=None)
 
 
 def load_whisper(path):
@@ -1366,6 +1522,7 @@ def score_paths(files, cfg, context, judge_mode, jobs, runner=None, kind=None, c
         runner = JUDGE_RUNNER
     loaded = [(path, load_whisper(path)) for path in files]
     records = []
+    seen = {}
     for path, data in loaded:
         video_path = sibling_video(path)
         video = None
@@ -1375,8 +1532,9 @@ def score_paths(files, cfg, context, judge_mode, jobs, runner=None, kind=None, c
             video = {"path": str(video_path.resolve()), "duration_s": r3(duration) if duration is not None else None}
         analysis = analyze(data, cfg, video_duration=duration, stem=path.stem, kind=kind)
         record = {
-            "stem": path.stem,
+            "stem": output_stem(path.stem, path, seen),
             "source_stem": path.stem,
+            "_parts": [] if analysis["silent"] else judge_parts(analysis, cfg),
             "input_path": path,
             "video": video,
             "kind": analysis["kind"],
@@ -1391,7 +1549,7 @@ def score_paths(files, cfg, context, judge_mode, jobs, runner=None, kind=None, c
         }
         records.append(record)
 
-    pending = [r for r in records if r["judge_skipped"] is None]
+    pending = [p for r in records if r["judge_skipped"] is None for p in (r["_parts"] or [r])]
     if pending:
         workers = max(1, min(int(jobs), len(pending)))
         with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -1406,25 +1564,92 @@ def score_paths(files, cfg, context, judge_mode, jobs, runner=None, kind=None, c
                     item["judge_error"] = f"judge crashed: {e}"
                     item["judge"] = None
     for record in records:
+        assemble(record)
         combine(record, cfg)
         if record.get("judge_error"):
             print(f"{record['stem']}: {record['judge_error']}", file=sys.stderr)
     return records
 
 
-def write_outputs(records, out_dir, report_path, cfg, context, calibration=None):
+def validate_topics(obj):
+    topics = obj.get("topics")
+    if not isinstance(topics, list) or any(
+            not isinstance(t, dict) or not isinstance(t.get("topic"), str) or not t["topic"].strip()
+            or not isinstance(t.get("ids"), list) for t in topics):
+        raise ValueError("expected topics with topic and ids")
+    return topics
+
+
+def group_topics(records, cfg, judge_mode, cache_dir):
+    """The model can propose membership, never new windows, times or scores."""
+    windows = {}
+    for r in records:
+        for w in (r["judge"] or {}).get("windows", []):
+            key = f"w{len(windows) + 1}"
+            w.update(id=key, take=r["stem"])
+            windows[key] = (w, r)
+    groups = []
+    if judge_mode != "none" and len(windows) > 1 and any(w["judged"] for w, _ in windows.values()):
+        fields = ("id", "take", "in", "out", "idea", "hook_quote", "payoff_quote", "score")
+        rows = []
+        for w, r in windows.values():
+            row = {k: w[k] for k in fields}
+            # Retakes often share a setup but the judge picked different hooks.
+            words = r["_analysis"]["words"]
+            start = bisect_left(words, w["in"], key=lambda word: r3(word["start"]))
+            row["opening"] = "".join(str(words[i]["word"]) for i in range(start, min(start + 50, len(words)))
+                                     if r3(words[i]["end"]) <= w["out"]).strip()
+            rows.append(row)
+        prompt = (
+            'Group windows by topic. Return JSON only: {"topics":[{"topic":"short specific title",'
+            '"ids":["w1","w2"]}]}. Use each id exactly once. Group retakes of the same point, even '
+            'within one take. A repeated opening anecdote or scene is a retake even if the payoff '
+            'or chosen hook changes. Name the specific story they share. Separate different scenes, '
+            'applications or angles even if the underlying theme, product or pitch is the same. '
+            'Keep null-score windows separate. Order each group best first, preferring a cleaner, '
+            'tighter retelling over a rambling version on a tie. Data:\n'
+            + json.dumps(rows, ensure_ascii=False, separators=(",", ":")))
+        groups, error, _ = judge_with_retry(prompt, cfg, JUDGE_RUNNER, cache_dir, validate_topics, attempts=1)
+        if error:
+            print(f"take-check: topics: {error}; listing windows separately", file=sys.stderr)
+            groups = []
+
+    topics = []
+
+    def add(topic, members):
+        members.sort(key=lambda pair: -(pair[0]["score"] or 0))
+        attempts = []
+        for w, r in members:
+            w.update(topic=topic, topic_best=not attempts)
+            attempts.append({k: v for k, v in w.items() if k not in ("flags", "metrics", "best")})
+            attempts[-1].update(input=str(r["input_path"].resolve()), video=(r["video"] or {}).get("path"))
+        topics.append({"topic": topic, "best": attempts[0], "other_attempts": attempts[1:]})
+
+    for group in groups:
+        members = []
+        for key in group["ids"]:
+            if isinstance(key, str) and key in windows and windows[key][0]["judged"]:
+                members.append(windows.pop(key))
+        if members:
+            add(group["topic"].strip(), members)
+    for w, r in windows.values():
+        add(w["idea"], [(w, r)])
+    return topics
+
+
+def write_outputs(records, out_dir, report_path, cfg, context, topics, calibration=None):
     out_dir.mkdir(parents=True, exist_ok=True)
     report_path.parent.mkdir(parents=True, exist_ok=True)
-    seen = {}
     written = []
     for record in records:
-        stem = output_stem(record["stem"], record["input_path"], seen)
-        record["stem"] = stem
+        stem = record["stem"]
         payload = public_record(record, record["input_path"], record.get("video"), cfg, context)
         dest = out_dir / f"{stem}.take.json"
         dest.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         written.append(dest)
-    report_path.write_text(render_report(records, calibration), encoding="utf-8")
+    (out_dir / "topics.json").write_text(json.dumps({"topics": topics}, indent=2, ensure_ascii=False) + "\n",
+                                         encoding="utf-8")
+    report_path.write_text(render_report(records, calibration, topics), encoding="utf-8")
     return written
 
 
@@ -1491,7 +1716,8 @@ def _main(argv):
     records = score_paths(files, cfg, args.context, judge_mode, cfg["jobs"], runner=None,
                           kind=args.kind, cache_dir=cache_dir)
     calibration = calibrate(records, labels) if labels is not None else None
-    written = write_outputs(records, out_dir, report, cfg, args.context, calibration)
+    topics = group_topics(records, cfg, judge_mode, cache_dir)
+    written = write_outputs(records, out_dir, report, cfg, args.context, topics, calibration)
     for record in sorted(records, key=sort_key):
         cached = " (cached)" if record.get("judge_cached") else ""
         print(f"{record['stem']}  {record['kind']}  {record['verdict']}  {record['use']}{cached}")

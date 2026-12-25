@@ -977,7 +977,7 @@ def check_container(
         )
 
     vcodec = v.get("codec_name")
-    want_vc = plat.get("video_codec", "h264")
+    want_vc = delivery.get("video_codec") or plat.get("video_codec", "h264")
     if vcodec == want_vc:
         add(checks, "container.video_codec", "pass", vcodec, want_vc, "video codec matches")
     else:
@@ -2282,6 +2282,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             platform_names = list(DEFAULT_PLATFORMS)
     plat = merge_platforms(specs, platform_names)
+    if isinstance(manifest, dict) and isinstance(manifest.get("delivery"), dict):
+        plat["delivery"] = {**(plat.get("delivery") or {}), **manifest["delivery"]}   # e.g. 2160x3840 upload
 
     try:
         timeline_path, timeline = discover_timeline(args.video, args.timeline)
