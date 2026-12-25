@@ -8,7 +8,7 @@ description: >
   the AI CMO", "mkt kit", or any toolkit skill is about to run (film-board,
   cut-video, carousel, captions, brief, branded report).
 metadata:
-  version: 1.2.0
+  version: 1.2.1
 ---
 
 # Mkt kit
@@ -91,13 +91,14 @@ The **ads-engineer** agent (plugin `ads-kit`, same marketplace) runs paid ads on
 Some machines have a marketing reference library: a folder of notes on principles, plays, examples and checklists, named in the operator's own instructions. If there is one, use it in this order for any page, email, offer or plan:
 
 1. Load the pack. Then make your own best draft for this buyer and save it as v1. Do not open the library before that.
-2. Open the library's entry file, then only the notes and the one checklist for this task. Look for what is **false, unsafe or missing** in v1: claims with no source, consent, legal lines, an unclear price or ask, words that mislead.
-3. Fix those. Do not swap a good idea, order or form only because a note prefers another one. For each other thing you add, take one thing out.
-4. Compare with v1 and keep the better version, part by part. Then run the copy through humanizer.
+2. Check v1 yourself with the library still closed: a promise wider than the facts, a blank mark on a public page, a price the reader must hunt for, a yes asked too late, hours or dates that do not add up. Fix what you find and save that as v2.
+3. Open the library's entry file, then only the plays for this task and, last, the one checklist. Look for what is **false, unsafe or missing** in v2: claims with no source, consent, legal lines, an unclear price or ask, words that mislead.
+4. Fix those. Do not swap a good idea, order or form only because a note prefers another one. For each other thing you add, take one thing out.
+5. Compare with v2 and keep the better version, part by part. Then run the copy through humanizer.
 
 The pack beats the library. Library notes hold general advice; the pack holds facts about this business.
 
-Why: in one small blind test (a made-up firm, two AI judges), an own draft checked against such a library beat an own draft made without it. Work made from notes alone tends to be correct and poor in ideas.
+Why: in one small blind test (a made-up firm, two AI judges), an own draft checked against such a library beat an own draft made without it. In a second small test (two made-up firms, eight AI judge choices), an own check followed by a few plays beat two own checks 6 times of 8 (4 of 4 for one firm, 2 of 4 for the other). Work made from notes alone tends to be correct and poor in ideas.
 
 ## Other skills
 
