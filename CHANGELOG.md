@@ -3,6 +3,7 @@
 Plain-language history of the 1610 Marketing Toolkit. Newest first.
 
 ## 2026-12-25
+- Reel bench report: wide tables now scroll inside their own box and the contact sheet fits the screen, so the page no longer scrolls sideways.
 - mkt-kit: if your machine has a marketing reference library, the assistant now writes its own draft first and uses the library after that to find what is false, unsafe or missing. In one small blind test this beat a draft made without the library.
 
 ## 2026-12-21

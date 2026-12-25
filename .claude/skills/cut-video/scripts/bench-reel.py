@@ -2505,8 +2505,7 @@ def write_html(
             uri = sheet_data_uri(Path(sheet))
             if uri:
                 img = (
-                    f'<p>Contact sheet</p><p><img src="{uri}" alt="contact sheet {hid}" '
-                    f'style="max-width:900px;height:auto"></p>'
+                    f'<p>Contact sheet</p><p><img src="{uri}" alt="contact sheet {hid}"></p>'
                 )
             else:
                 img = f"<p>Contact sheet: <code>{esc(sheet)}</code></p>"
@@ -2520,8 +2519,8 @@ def write_html(
             f"<section><h2>{hid}</h2>{skipped}"
             f"<p>Cover line: {esc(str(score.get('cover_text') or '(none)'))}</p>"
             f"<p>Hook decision: {esc(str(score.get('hook_mode') or '(unknown)'))}</p>"
-            "<table><thead><tr><th>time</th><th>kind</th><th>file</th><th>line</th><th>shows</th><th>verifier</th><th>owner</th></tr></thead>"
-            f"<tbody>{''.join(punch_rows_html) or '<tr><td colspan=7>(none)</td></tr>'}</tbody></table>"
+            '<div class="scroll"><table><thead><tr><th>time</th><th>kind</th><th>file</th><th>line</th><th>shows</th><th>verifier</th><th>owner</th></tr></thead>'
+            f"<tbody>{''.join(punch_rows_html) or '<tr><td colspan=7>(none)</td></tr>'}</tbody></table></div>"
             f"<p>QA fail/warn ids</p><ul>{''.join(qa_items) or '<li>(none)</li>'}</ul>"
             f"<p>Known deviations</p><pre>{esc(score.get('runnotes_deviations') or '(none)')}</pre>"
             f"<p>Stray writes</p>{stray_html}{img}</section>"
@@ -2545,12 +2544,13 @@ body {{
   padding: 0 1rem;
 }}
 h1, h2 {{ font-family: Georgia, serif; font-weight: 600; }}
+.scroll {{ overflow-x: auto; }}
 table {{ border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: 0.92rem; }}
 th, td {{ border: 1px solid currentColor; padding: 0.35rem 0.5rem; text-align: left; vertical-align: top; }}
 th {{ font-weight: 600; }}
 code, pre {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.86rem; }}
 pre {{ white-space: pre-wrap; }}
-img {{ max-width: 900px; height: auto; border: 1px solid currentColor; }}
+img {{ max-width: min(900px, 100%); height: auto; border: 1px solid currentColor; }}
 .meta {{ margin: 0.3rem 0; }}
 </style>
 </head>
@@ -2560,6 +2560,7 @@ img {{ max-width: 900px; height: auto; border: 1px solid currentColor; }}
 <p class="meta">mode: {esc(str(task['mode']))}</p>
 <p class="meta">date: {esc(date_s)}</p>
 <p class="meta">concurrency: {esc(str(concurrency))}</p>
+<div class="scroll">
 <table>
 <thead>
 <tr>
@@ -2575,6 +2576,7 @@ img {{ max-width: 900px; height: auto; border: 1px solid currentColor; }}
 {''.join(rows_html)}
 </tbody>
 </table>
+</div>
 <p class="meta">{esc(RANKING_RULE)}</p>
 {''.join(sections)}
 <h2>How to read this</h2>

@@ -369,6 +369,8 @@ def test_scoring_report_only() -> None:
         html_text = html.read_text(encoding="utf-8")
         assert "prefers-color-scheme" in html_text
         assert "fake-pi" in html_text
+        # every table scrolls in its own box, never the whole page
+        assert html_text.count('<div class="scroll">') == html_text.count("<table>") >= 2
     finally:
         shutil.rmtree(ws["root"], ignore_errors=True)
 
