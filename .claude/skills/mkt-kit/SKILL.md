@@ -93,11 +93,11 @@ Some machines have a marketing reference library: a folder of notes on principle
 1. Load the pack. Then make your own best draft for this buyer and save it as v1. Do not open the library before that.
 2. Open the library's entry file, then only the notes and the one checklist for this task. Look for what is **false, unsafe or missing** in v1: claims with no source, consent, legal lines, an unclear price or ask, words that mislead.
 3. Fix those. Do not swap a good idea, order or form only because a note prefers another one. For each other thing you add, take one thing out.
-4. Compare with v1 and keep the better version, part by part.
+4. Compare with v1 and keep the better version, part by part. Then run the copy through humanizer.
 
 The pack beats the library. Library notes hold general advice; the pack holds facts about this business.
 
-Why: in one small blind test (a made-up firm, two AI judges), an own draft checked against such a library beat an own draft made without it. Screens made from notes alone lost to a good own design.
+Why: in one small blind test (a made-up firm, two AI judges), an own draft checked against such a library beat an own draft made without it. Work made from notes alone tends to be correct and poor in ideas.
 
 ## Other skills
 
