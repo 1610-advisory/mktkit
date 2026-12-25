@@ -223,6 +223,24 @@ def test_dropping_longer_photo_does_not_speed_up_short_push(tmp_path, source):
     assert kept() == before
 
 
+def test_a_photo_over_a_cut_that_grows_has_enough_frames(tmp_path, source, monkeypatch):
+    from types import SimpleNamespace
+    from PIL import Image
+    Image.new('RGB', (144, 256)).save(tmp_path / 'still.png')
+    edit = {'cover_text': 'T', 'clips': {'a': source, 'b': str(tmp_path / 'still.png')},
+            'spine': [{'k': 'K', 'clip': 'a', 'in': 11, 'out': 21}],
+            'punches': [{'k': 'P', 'clip': 'b', 'at': 0, 'src_in': 0, 'len': 10}]}
+    monkeypatch.setattr(reel, 'cut_check', lambda: SimpleNamespace(
+        audio_maps=lambda *a: (None, None, None), check_aroll=lambda cp: 0,
+        segment_edges=lambda q, l, a, b, sides, m, fps: {'in': ('silence', 1 / fps), 'out': ('silence', 32 / fps)}))
+    ep = tmp_path / 'edit.json'
+    plan, gates = reel.settle(reel.normalize(edit, ep), edit, ep, None, reel.make_cache(tmp_path), None)
+    p, = plan['punches']
+    assert p['len'] == 31 and len(gates['moved']) == 2
+    assert fb.count_frames(reel.picture_path(plan, p)) >= p['src_in'] + p['len_src']
+    assert reel.load_json(ep)['punches'][0]['at'] == 0
+
+
 def test_graphics_and_lut_under_punctuated_paths(tmp_path, caption_font, monkeypatch):
     work = tmp_path / "Owner's kitchen, a:b"
     fonts = work / r'fonts\display'

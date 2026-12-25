@@ -851,16 +851,16 @@ def run_gates(plan, cache, max_move=0.40, settled=None):
     """Place edges, keep punches on their source moment, then check A-roll."""
     cc = cut_check()
     fps = plan['fps']
-    anchors = []
-    for p in plan['punches']:
-        ends = []
-        for f, last in ((p['at'], 0), (p['at'] + p['len'], 1)):
-            seg = next(s for s in plan['spine'] if s['rec_in'] <= f - last < s['rec_out'])
-            edge = 'rec_out' if last else 'rec_in'
-            # On a cut (give or take 2 frames) it goes with the cut. Elsewhere it stays on its word.
-            ends.append((seg['k'], edge, f - seg[edge]) if abs(f - seg[edge]) <= 2 else
-                        (seg['k'], None, seg['src_in'] + f - seg['rec_in']))
-        anchors.append(ends)
+    def anchor(f):
+        # On a cut (give or take 2 frames) a picture's end goes with the cut. Elsewhere it stays on its word.
+        near = min(plan['spine'], key=lambda s: min(abs(f - s['rec_in']), abs(f - s['rec_out'])))
+        edge = min(('rec_in', 'rec_out'), key=lambda e: abs(f - near[e]))
+        if abs(f - near[edge]) <= 2:
+            return near['k'], edge, f - near[edge]
+        seg = next(s for s in plan['spine'] if s['rec_in'] <= f < s['rec_out'])
+        return seg['k'], None, seg['src_in'] + f - seg['rec_in']
+
+    anchors = [(anchor(p['at']), anchor(p['at'] + p['len'])) for p in plan['punches']]
     counts = {'silence': 0, 'dip': 0, 'waived': 0}
     settled = settled or {}
     edge_kinds = {}
@@ -932,10 +932,19 @@ def run_gates(plan, cache, max_move=0.40, settled=None):
         moved.append(f"{x['k']}/{y['k']} meet at {y['src_in'] / fps:.2f} (no word between them)")
     relayout(plan)
     by_k = {s['k']: s for s in plan['spine']}
+    free = 0
     for p, ends in zip(plan['punches'], anchors):
         a, b = (by_k[k][edge] + d if edge else by_k[k]['rec_in'] + d - by_k[k]['src_in'] for k, edge, d in ends)
-        stretch_punch(plan, p, max(0, a), min(plan['total'], b), ends[0][1] is not None)
+        k, edge, _ = ends[0]
+        first = plan['spine'].index(by_k[k]) + (edge == 'rec_out')              # the cut that starts there
+        opened = plan['spine'][first] if edge and first < len(plan['spine']) else None
+        head = asked[opened['k']][0] - opened['src_in'] if opened else 0
+        stretch_punch(plan, p, max(free, a), min(plan['total'], b), head)
+        free = p['at'] + p['len']
     snap_pip_punches(plan)
+    for p in plan['punches']:
+        if p.get('snapped'):             # the same rounding as normalize, so the stored plan reads back the same
+            p['len_src'] = round(p['len'] * (plan['probes'][p['clip']].get('fps') or fps) / fps)
     cp = cut_plan(plan)
     write_json(cache / 'cut.json', cp)
     code, out = capture(cc.check_aroll, cp)
@@ -948,18 +957,27 @@ def run_gates(plan, cache, max_move=0.40, settled=None):
             'moved': moved, 'edge_kinds': edge_kinds, 'aroll': out.strip()}
 
 
-def stretch_punch(plan, p, a, b, from_start):
+def settle(plan, edit, edit_path, style, cache, settled, save=True):
+    """Run the gates. A photo's slow push is made for one length, so make it again when its cut moved."""
+    gates = run_gates(plan, cache, settled=settled)
+    if save and any(p.get('snapped') and plan['clips'][p['clip']].get('image') for p in plan['punches']):
+        write_back(edit, edit_path, plan)
+        plan = normalize(edit, edit_path, style)
+        gates = {**run_gates(plan, cache, settled=gates['edge_kinds']), 'moved': gates['moved']}
+    return plan, gates
+
+
+def stretch_punch(plan, p, a, b, head):
     """Keep a picture over the same words when the cuts around it moved: no sliver of speaker at its
-    ends. The new frames come from its own source, at the end that moved."""
+    ends. The new frames come from its own source: `head` of them at the start, the rest at the end."""
     p['at'] = max(0, min(a, plan['total'] - p['len']))
     if b <= a or b - a == p['len']:
         return
-    n = p['len_src'] + round((b - a - p['len']) * p['len_src'] / p['len'])
-    src = p['src_in']
+    r = p['len_src'] / p['len']
+    n, src = round((b - a) * r), p['src_in']
     if not plan['clips'][p['clip']].get('image'):
+        src = max(0, src - round(head * r))
         probe = plan['probes'].get(p['clip']) or {}
-        if from_start:
-            src = max(0, src - (n - p['len_src']))
         if probe.get('duration'):
             src = min(src, math.floor(probe['duration'] * (probe.get('fps') or plan['fps'])) - n)
         if src < 0:
@@ -1021,9 +1039,10 @@ def write_back(edit, edit_path, plan):
                 e['src_in'] = p['src_in']
             else:
                 e['src_in_s'] = round(p['src_in'] / (plan['probes'][p['clip']].get('fps') or fps), 6)
-            if 'len' in e:
+            if 'len' in e and round(p['len_src'] * fps / (plan['probes'][p['clip']].get('fps') or fps)) == p['len']:
                 e['len'] = p['len_src']
-            else:
+            else:                                            # no whole source frame count gives this length
+                e.pop('len', None)
                 e['dur_s'] = round(p['len'] / fps, 4)
     write_json(edit_path, edit)
 
@@ -1972,7 +1991,7 @@ def cmd_build(a, backend=None):
             raise GateError('gate cover: edit.json needs a public-safe cover_text')
         plan = normalize(edit, edit_path, style)
         shot_cameras(plan, grade_shots(edit, plan)[0], g)   # mixed input spaces fail before Resolve
-        gates = run_gates(plan, cache, settled=getattr(a, 'settled', None))
+        plan, gates = settle(plan, edit, edit_path, style, cache, getattr(a, 'settled', None), save=not a.dry_run)
         plan['pips'] = pip_items(plan['spine'], plan['punches'], plan['probes'], plan['pip_cfg'])  # after moved edges
         rec['gates'] = gates
         if (gates['moved'] or any(p.get('snapped') for p in plan['punches'])) and not a.dry_run:
@@ -2648,7 +2667,7 @@ def check_words(video, plan, work):
     A miss is checked again on that segment alone with the large model. That model can guess a whole
     word from half of one, so when the two disagree the sound at the cut decides. No waiver."""
     fps, work = plan['fps'], Path(work)
-    segs, expected, halves = {}, [], []
+    segs, expected, halves, unsure = {}, [], [], set()
     for s in plan['spine']:
         path = plan['clips'][s['clip']].get('words') or find_words(plan['clips'][s['clip']]['path'], work)
         if not path:
@@ -2663,6 +2682,9 @@ def check_words(video, plan, work):
                 side = 'first' if mid < a else 'last'
                 if f"{s['k']} {'in' if side == 'first' else 'out'}" not in plan['continuous']:     # the take runs on
                     halves.append((s, side, w[2]))
+            elif a <= mid < b and kept < 0.6 * (w[1] - w[0]):
+                # About half: a transcript that runs early puts a word of the next cut in this one.
+                unsure |= {(s['k'], 'last' if w[1] > b else 'first')}
         if not ws:
             continue
         segs[s['k']] = (s, ws)
@@ -2702,7 +2724,8 @@ def check_words(video, plan, work):
                 except (subprocess.CalledProcessError, OSError):
                     again = miss                # no second opinion: the first one stands
                 confirmed += [m for m in miss if m[0] == k      # numbers are written many ways: sound only
-                              and (cuts_sound(plan, s, m[1]) or (m in again and not re.search(r'\d', m[2])))]
+                              and (cuts_sound(plan, s, m[1])
+                                   or (m in again and not re.search(r'\d', m[2]) and not {(k, x) for x in m[1].split()} & unsure))]
     except (subprocess.CalledProcessError, OSError, IndexError, ValueError) as e:     # no or near-empty audio
         why = (getattr(e, 'stderr', None) or str(e)).strip()[-160:]
         return {'status': 'warn', 'measured': None,
@@ -2711,7 +2734,7 @@ def check_words(video, plan, work):
         return {'status': 'fail', 'measured': len(confirmed), 'detail': 'cut-off words: ' + '; '.join(
             f'{k} {side} word "{w}"' for k, side, w in confirmed)}
     if miss:
-        return {'status': 'warn', 'measured': 0, 'detail': 'one transcript missed, so listen: ' + '; '.join(
+        return {'status': 'warn', 'measured': 0, 'detail': 'not heard in every transcript, so listen: ' + '; '.join(
             f'{k} {side} word "{w}"' for k, side, w in miss)}
     return {'status': 'pass', 'measured': 0}
 

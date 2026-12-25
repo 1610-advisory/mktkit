@@ -1000,7 +1000,7 @@ def judge_with_retry(prompt, cfg, runner=None, cache_dir=None, validate=validate
             last_error = str(e)
             if code not in (0, None) and not (stdout or "").strip():
                 last_error = f"judge exited {code}: {last_error}"
-            current = prompt + "\n\nReply with JSON only.\n"
+            current = f"{prompt}\n\nYour last reply was refused: {last_error[:300]}\nReply with JSON only.\n"
             continue
         if cache_file is not None:
             write_cache(cache_file, stdout, cmd)

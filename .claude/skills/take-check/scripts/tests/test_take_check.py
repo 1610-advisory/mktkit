@@ -629,6 +629,24 @@ class TakeCheckTests(unittest.TestCase):
                 self.assertEqual(tc.main(args + ["--no-judge-cache"]), 0)
                 self.assertEqual(len(calls), 3)
 
+    def test_a_refused_reply_is_asked_again_with_the_reason(self):
+        prompts = []
+
+        def runner(cmd, prompt, timeout):
+            prompts.append(prompt)
+            return json.dumps(judge_payload() if len(prompts) > 1 else {}), "", 0
+
+        def validate(obj):
+            if not obj:
+                raise ValueError("use the absolute source times")
+            return obj
+
+        obj, error, _cached = tc.judge_with_retry("Judge this.", tc.DEFAULTS, runner, validate=validate)
+        self.assertIsNone(error)
+        self.assertEqual(obj, judge_payload())
+        self.assertNotIn("absolute source times", prompts[0])
+        self.assertIn("absolute source times", prompts[1])
+
     def test_default_judge_is_claude_no_tools_no_mcp(self):
         cmd = tc.DEFAULTS["judge_cmd"]
         self.assertEqual(cmd[:2], ["claude", "-p"])

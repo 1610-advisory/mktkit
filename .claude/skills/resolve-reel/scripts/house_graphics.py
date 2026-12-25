@@ -88,7 +88,7 @@ edge, spans = [], []
 for i, (a, b) in enumerate(ranges):
     # The hook plays again inside the story, so one source second can lie in two cuts, and a word cut
     # short in one is whole in the other. Give each cut its own clock and its own words.
-    clock = i * 1e5
+    clock = (spans[-1][1] + 100 if spans else 0) - a
     spans.append((a + clock, b + clock))
     runs_in = i and abs(ranges[i - 1][1] - a) <= 2 / fps        # the take runs on over the join
     runs_on = i + 1 < len(ranges) and abs(ranges[i + 1][0] - b) <= 2 / fps

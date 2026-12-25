@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 import shutil
+import types
 import wave
 from pathlib import Path
 
@@ -252,3 +253,55 @@ def test_a_click_just_inside_the_cut_does_not_hide_the_silence_before_it():
     level[215:] = 40
     level[200] = 18
     assert cc.segment_edges(level < 10, level, 2.0, 3.5, ['in'], 0.4, 30)['in'] == ('silence', 2.0)
+
+
+@needs_ffmpeg
+def test_pictures_that_meet_next_to_a_cut_do_not_overlap_when_it_moves(tmp_path):
+    src = speech(tmp_path / 'take.wav', [(1, 2, 0.3, 300), (2.5, 3.4, 0.3, 300)], noise=0.0004)
+    doc = edit(src, start=1.05, end=1.9)
+    doc['fps'] = 30
+    doc['clips']['B'] = str(src)
+    doc['spine'].append({'k': 'J', 'clip': 'A', 'in_s': 2.55, 'out_s': 3.35, 'framing': 'tight'})
+    doc['punches'] = [{'k': 'P', 'clip': 'B', 'at': 0, 'len': 24, 'src_in': 40},     # K ends at 26
+                      {'k': 'Q', 'clip': 'B', 'at': 24, 'len': 12, 'src_in': 70}]
+    plan, _g = gate(doc, tmp_path)
+    p, q = plan['punches']
+    assert p['at'] + p['len'] == q['at'] == plan['spine'][0]['rec_out'] - 2
+    reel.write_back(doc, tmp_path / 'edit.json', plan)
+    reel.normalize(doc, tmp_path / 'edit.json')                                      # refuses an overlap
+
+
+def moved_picture(tmp_path, monkeypatch, punch, fps_b, moves, more=()):
+    """One picture over K; the gate moves K's edges out by `moves` frames. The plan has to read back the same."""
+    monkeypatch.setattr(reel, 'cut_check', lambda: types.SimpleNamespace(
+        audio_maps=lambda *a: (None, None, None), check_aroll=lambda cp: 0,
+        segment_edges=lambda q, l, a, b, sides, m, fps: {
+            s: ('silence', a - moves[0] / fps if s == 'in' and a == 4 else b + moves[1] / fps if s == 'out' and b == 5
+                else a if s == 'in' else b) for s in sides}))
+    doc = {'cover_text': 'Title', 'clips': {'A': 'a.mp4', 'B': 'b.mp4'}, 'edge_exceptions': {},
+           'spine': [{'k': 'K', 'clip': 'A', 'in_s': 4, 'out_s': 5}, {'k': 'J', 'clip': 'A', 'in_s': 8, 'out_s': 12}],
+           'punches': [{'k': 'P', 'clip': 'B', 'at': 0, **punch}, *more]}
+    probes = {'A': {'fps': 30, 'duration': 60}, 'B': {'fps': fps_b, 'duration': 60}}
+    doc['fps'] = 30
+    plan = reel.normalize(doc, tmp_path / 'edit.json', probes=probes)
+    reel.run_gates(plan, tmp_path)
+    p = dict(plan['punches'][0])
+    reel.write_back(doc, tmp_path / 'edit.json', plan)
+    back = reel.normalize(doc, tmp_path / 'edit.json', probes=probes)['punches'][0]
+    assert all(back[k] == p[k] for k in ('at', 'len', 'src_in', 'len_src'))
+    return plan, p
+
+
+@pytest.mark.parametrize('grow', range(1, 10))
+@pytest.mark.parametrize('fps_b', [23.976, 24, 25, 29.97, 59.94])
+def test_a_stretched_picture_reads_back_the_same(tmp_path, monkeypatch, grow, fps_b):
+    n = round(fps_b)
+    plan, p = moved_picture(tmp_path, monkeypatch, {'len': n, 'src_in': 60}, fps_b, (0, grow),
+                            [{'k': 'Q', 'clip': 'B', 'at': 30, 'len': n, 'src_in': 200}])
+    assert p['len'] == 30 + grow == plan['punches'][1]['at']
+    assert p['src_in'] == 60                                 # the start did not move: no earlier frames show
+
+
+def test_a_picture_takes_earlier_frames_only_for_the_start_that_moved(tmp_path, monkeypatch):
+    _plan, p = moved_picture(tmp_path, monkeypatch, {'len': 30, 'src_in': 60}, 30, (4, 7))
+    assert (p['src_in'], p['len_src']) == (56, 41)

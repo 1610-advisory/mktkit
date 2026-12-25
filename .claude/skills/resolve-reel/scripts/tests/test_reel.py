@@ -347,6 +347,21 @@ def test_captions_have_every_heard_word_of_each_cut(media, tmp_path):
     assert text.split() == 'one two early one two half three over four'.split()
 
 
+def test_captions_of_one_clip_never_show_over_another(media, tmp_path):
+    clips = {}
+    for i, name in enumerate(['alpha', 'bravo', 'charlie', 'delta']):
+        clips[f'C{i}'] = {'words': str(tmp_path / f'{i}.json')}
+        reel.write_json(tmp_path / f'{i}.json', {'segments': [{'words': [
+            {'word': f'{name}{n}', 'start': n, 'end': n + 0.6} for n in range(20)]}]})
+    order = [('C0', 1), ('C1', 1), ('C2', 1), ('C3', 5), ('C0', 6)]
+    plan = {'clips': clips, 'fps': 30, 'total': 300, 'lead_frames': 4, 'tail_frames': 3, 'cover_text': 'Title',
+            'platforms': ['instagram_reels'],
+            'spine': [{'clip': c, 'src_in': a * 30, 'src_out': a * 30 + 60} for c, a in order]}
+    g = reel.graphics(plan, json.loads(media['style'].read_text()), str(media['style']), tmp_path, tmp_path / 'c', stills_only=True)
+    text = ' '.join(x for x in Path(g['srt']).read_text().split('\n') if x and not x[0].isdigit())
+    assert text.split() == 'alpha1 alpha2 bravo1 bravo2 charlie1 charlie2 delta5 delta6 alpha6 alpha7'.split()
+
+
 def test_words_check_edge_cases(media, tmp_path, monkeypatch):
     style = json.loads(media['style'].read_text())
     video = make_clip(tmp_path / 'master.mp4', 13.0)
@@ -366,6 +381,20 @@ def test_words_check_edge_cases(media, tmp_path, monkeypatch):
     monkeypatch.setenv('FAKE_HEARD', heard(cut))
     c = reel.check_words(video, cut, tmp_path)
     assert c['status'] == 'fail' and 'juliet' in c['detail']
+
+
+def test_half_a_word_at_a_clean_edge_is_a_warning(media, tmp_path, monkeypatch):
+    video = make_clip(tmp_path / 'master.mp4', 13.0)
+    doc = edit_doc(media)
+    doc['spine'][1]['out_s'] = 8.80                                   # 55% of "juliet" by an early transcript
+    plan = reel.normalize(doc, tmp_path / 'edit.json', json.loads(media['style'].read_text()))
+    monkeypatch.setenv('FAKE_HEARD', ' '.join(
+        w[2] for s in plan['spine'] for w in reel.load_words(str(media['words']))
+        if s['src_in'] <= (w[0] + w[1]) / 2 * plan['fps'] < s['src_out'] and 'juliet' not in w[2]))
+    for cut, status in ((True, 'fail'), (False, 'warn')):             # the sound at the edge decides
+        monkeypatch.setattr(reel, 'cuts_sound', lambda *a: cut)
+        got = reel.check_words(video, plan, tmp_path)
+        assert got['status'] == status and 'juliet' in got['detail']
 
 
 def test_a_hand_set_cdl_is_not_a_passthrough():
