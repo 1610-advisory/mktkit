@@ -2,6 +2,9 @@
 
 Plain-language history of the 1610 Marketing Toolkit. Newest first.
 
+## 2026-12-25
+- mkt-kit: if your machine has a marketing reference library, the assistant now writes its own draft first and uses the library after that to find what is false, unsafe or missing. In one small blind test this beat a draft made without the library.
+
 ## 2026-12-21
 - seo-kit: each business can keep its own Search Console sign-in. Set `SEO_GSC_TOKEN` to a token path for that business.
 - seo-kit: the Search Console script no longer opens a browser sign-in in a scheduled run. It opens one only in a person's terminal.

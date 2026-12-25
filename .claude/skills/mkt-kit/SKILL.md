@@ -8,7 +8,7 @@ description: >
   the AI CMO", "mkt kit", or any toolkit skill is about to run (film-board,
   cut-video, carousel, captions, brief, branded report).
 metadata:
-  version: 1.1.0
+  version: 1.2.0
 ---
 
 # Mkt kit
@@ -85,6 +85,19 @@ The **ads-engineer** agent (plugin `ads-kit`, same marketplace) runs paid ads on
 - **Installed** (agent type `ads-kit:ads-engineer` is available): delegate with the Agent tool. Brief = business repo path, the job (`setup`, `tracking check`, `build campaign <name>`, `daily review`, `weekly review`, `library`, `report <week|month>`) and, for a build, the offer, persona and budget. It only proposes money changes; you keep the verdict and a person approves what is outside the standing limit.
 - **Not installed:** say what it would do and how to add it: `/plugin install ads-kit@mktkit`.
 - **Feed back:** its creative briefs go to `reel-editor` / `carousel-slides`; its hook × format grid (`tracking/ads/library.md`) and qualified-lead numbers are inputs to monthly and biweekly plans.
+
+## Reference libraries: own draft first, library as critic after
+
+Some machines have a marketing reference library: a folder of notes on principles, plays, examples and checklists, named in the operator's own instructions. If there is one, use it in this order for any page, email, offer or plan:
+
+1. Load the pack. Then make your own best draft for this buyer and save it as v1. Do not open the library before that.
+2. Open the library's entry file, then only the notes and the one checklist for this task. Look for what is **false, unsafe or missing** in v1: claims with no source, consent, legal lines, an unclear price or ask, words that mislead.
+3. Fix those. Do not swap a good idea, order or form only because a note prefers another one. For each other thing you add, take one thing out.
+4. Compare with v1 and keep the better version, part by part.
+
+The pack beats the library. Library notes hold general advice; the pack holds facts about this business.
+
+Why: in one small blind test (a made-up firm, two AI judges), an own draft checked against such a library beat an own draft made without it. Screens made from notes alone lost to a good own design.
 
 ## Other skills
 
