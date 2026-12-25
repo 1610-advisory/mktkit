@@ -301,7 +301,8 @@ def test_edges_never_jump_over_a_word_to_find_silence(tmp_path, capsys):
     cc = reel.cut_check()
     plan = {'spine': [{'in': 1.80, 'out': 3.05, 'audio': str(w)}]}
     assert cc.check_edges(plan, str(tmp_path / 'plan.json'), True, 0.40) == 3
-    assert 'NO CLEAN EDGE' in capsys.readouterr().out and plan['spine'][0]['in'] == 1.80
+    assert 'dip' in capsys.readouterr().out and 1.75 < plan['spine'][0]['in'] <= 1.80
+    assert cc.check_edges(plan, str(tmp_path / 'plan.json'), False, 0.40) == 0
 
 
 def test_a_waived_edge_still_moves_off_the_word(media, tmp_path):
@@ -316,6 +317,8 @@ def test_a_waived_edge_still_moves_off_the_word(media, tmp_path):
     assert any(m.startswith('K1 out 8.91->') for m in g['moved']), g['moved']
     assert plan['spine'][1]['src_out'] / plan['fps'] >= 9.0
     assert not any(m.startswith('H in') for m in g['moved'])          # 4.0 s is quiet already
+    assert g['unused_exceptions'] == ['H in', 'K1 out']
+    assert plan['spine'][0]['fades'][0] == 0
 
 
 def test_captions_drop_a_word_that_is_mostly_after_the_cut(media, tmp_path):
@@ -325,6 +328,23 @@ def test_captions_drop_a_word_that_is_mostly_after_the_cut(media, tmp_path):
     g = reel.graphics(plan, json.loads(media['style'].read_text()), str(media['style']), tmp_path, tmp_path / 'c')
     srt = Path(g['srt']).read_text()
     assert 'india' in srt and 'juliet' not in srt
+
+
+def test_captions_have_every_heard_word_of_each_cut(media, tmp_path):
+    # The hook plays again inside the story, one word starts before its cut, one runs over a join in one take.
+    said = [('early', 1.0, 1.6), ('one', 1.6, 2.0), ('two', 2.0, 2.4), ('half', 2.4, 3.0), ('three', 3.0, 3.4),
+            ('over', 3.4, 4.0), ('four', 4.0, 4.6)]
+    words = tmp_path / 'said.json'
+    words.write_text(json.dumps({'segments': [{'words': [{'word': ' ' + w, 'start': a, 'end': b} for w, a, b in said]}]}))
+    style = json.loads(media['style'].read_text())
+    plan = {'clips': {'C': {'words': str(words)}}, 'fps': 30, 'total': 160, 'lead_frames': 4, 'tail_frames': 3,
+            'cover_text': 'Title', 'platforms': ['instagram_reels'],
+            'spine': [{'clip': 'C', 'src_in': 48, 'src_out': 78},      # one two (half is cut)
+                      {'clip': 'C', 'src_in': 36, 'src_out': 108},     # early one two half three (over goes on)
+                      {'clip': 'C', 'src_in': 108, 'src_out': 138}]}   # over four
+    g = reel.graphics(plan, style, str(media['style']), tmp_path, tmp_path / 'c', stills_only=True)
+    text = ' '.join(x for x in Path(g['srt']).read_text().split('\n') if x and not x[0].isdigit())
+    assert text.split() == 'one two early one two half three over four'.split()
 
 
 def test_words_check_edge_cases(media, tmp_path, monkeypatch):
@@ -995,11 +1015,29 @@ def test_resolve_route_says_so_before_the_slow_steps(media, tmp_path, monkeypatc
     monkeypatch.setattr(d, 'APP', tmp_path)
     monkeypatch.setattr(reel, 'graphics', lambda *a, **k: pytest.fail('drew graphics for nothing'), raising=False)
     ep = write_edit(tmp_path, edit_doc(media))
-    a = reel.parser().parse_args(['build', '--edit', str(ep), '--style', str(media['style']), '--version', 'v1',
-                                  '--route', 'resolve'])
-    assert reel.cmd_build(a) == 3
+    args = ['build', '--edit', str(ep), '--style', str(media['style']), '--version', 'v1', '--route', 'resolve']
+    assert reel.cmd_build(reel.parser().parse_args([*args, '--attended'])) == 3
     out = capsys.readouterr().out
     assert 'not open' in out and '--route ffmpeg' in out
+
+
+def test_resolve_route_needs_a_person_until_it_is_proven(media, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv('REEL_NO_REEXEC', '1')
+    d = reel.doctor_mod()
+    monkeypatch.setattr(reel, 'doctor_mod', lambda: d)
+    asked = []
+    monkeypatch.setattr(d, 'resolve_ready', lambda: asked.append(1) or (False, 'Resolve is not open.'))
+    ep = write_edit(tmp_path, edit_doc(media))
+    args = reel.parser().parse_args(['build', '--edit', str(ep), '--style', str(media['style']), '--version', 'v1',
+                                     '--route', 'resolve'])
+    assert reel.cmd_build(args) == 3 and not asked                     # Resolve is not even asked
+    out = capsys.readouterr().out
+    assert 'NOT READY' in out and '--route ffmpeg' in out and '--attended' in out
+    monkeypatch.setattr(d, 'check', lambda *a, **k: [('OK', 'app', 'here', '')])
+    assert reel.cmd_doctor(args) == 3 and '--attended' in capsys.readouterr().out
+    monkeypatch.setattr(d, 'NOT_READY', '')
+    assert reel.cmd_doctor(args) == 0
+    assert reel.cmd_build(args) == 3 and asked
 
 
 # ---------------------------------------------------------------- cut-by-cut review
@@ -1073,8 +1111,8 @@ def test_a_join_that_loses_its_picture_is_hidden_again():
     doc = {'spine': [seg('A'), seg('B'), seg('C', framing='tight', shift_px=[1, 2])],
            'punches': [{'k': 'P1', 'at': 90, 'len': 60}]}
     applied(doc, ['P1'])
-    assert [s['framing'] for s in doc['spine']] == ['wide', 'tight', 'wide']
-    assert doc['spine'][1]['shift_px'] == [1, 2] and 'shift_px' not in doc['spine'][2]
+    assert [s['framing'] for s in doc['spine']] == ['tight', 'wide', 'tight']     # the side with fewer cuts
+    assert doc['spine'][0]['shift_px'] == [1, 2] and 'shift_px' not in doc['spine'][1]
 
 
 def test_a_drop_leaves_the_other_camera_alone():
@@ -1191,7 +1229,8 @@ def test_drop_a_picture_and_pass_a_note_on(media, tmp_path):
     ep, doc, pid = reviewed(media, tmp_path)
     r = answer(ep, pid, [{'k': 'P1', 'action': 'drop'}, {'k': 'K1', 'action': 'change', 'note': 'start on "beta"'}],
                note='Darker cover', comment='Darker cover\nDrop 0:08 ...')
-    assert r.returncode == 0 and 'YOUR CALL K1: start on "beta"' in r.stdout and 'whole piece: Darker cover\n' in r.stdout
+    assert r.returncode == 0 and r'YOUR CALL K1: DATA: "start on \"beta\""' in r.stdout
+    assert 'whole piece: DATA: "Darker cover"\n' in r.stdout
     new = json.loads(ep.read_text())
     assert new['punches'] == [] and new['spine'] == doc['spine'] and list(new['grade']['shots']) == ['A']
     assert reel.normalize(new, ep)['punches'] == []

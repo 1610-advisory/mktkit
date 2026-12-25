@@ -19,8 +19,12 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import subprocess
+import tempfile
+import time
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -34,6 +38,7 @@ RESOLVE_LUTS = Path('/Library/Application Support/Blackmagic Design/DaVinci Reso
 RENDER_LOCK = Path.home() / '.cache' / 'reel-factory' / 'render.lock'      # shared with cut-video
 SOFT_SIGMA = 0.20            # Fusion SoftEdge 0.45 as a gaussian, in image widths (fitted on a render)
 LUMA = np.array([0.2126, 0.7152, 0.0722])
+DRAW_CODE = hashlib.sha256(Path(__file__).read_bytes() + Path(dl.__file__).read_bytes()).hexdigest()[:16]
 
 
 class FfmpegError(RuntimeError):
@@ -121,6 +126,12 @@ def _sha(*parts):
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
+def filter_path(path):
+    """ffmpeg unescapes the graph first, then the individual option. No shell in between."""
+    option = ''.join(('\\' if c in "\\':" else '') + c for c in str(path))
+    return ''.join(('\\' if c in "\\'[],;" else '') + c for c in option)
+
+
 def _ff(args, **kw):
     if 'input' not in kw:
         kw['stdin'] = subprocess.DEVNULL
@@ -133,14 +144,17 @@ def _ff(args, **kw):
 
 @contextlib.contextmanager
 def render_lock(path=RENDER_LOCK):
-    """One encode at a time on this machine; cut-video's render-reel.py waits on the same file."""
+    """One encode at a time on this machine; cut-video's render-reel.py waits on the same file.
+    Yields the seconds it waited."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o644)
     try:
+        start = time.monotonic()
         fcntl.flock(fd, fcntl.LOCK_EX)
+        waited = time.monotonic() - start
         os.ftruncate(fd, 0)
         os.pwrite(fd, f'{os.getpid()} reel.py\n'.encode(), 0)
-        yield
+        yield waited
     finally:
         os.close(fd)
 
@@ -152,14 +166,18 @@ class FfmpegBackend:
         self.cache, self.style, self.style_path, self.probe = Path(cache), style, style_path, probe
         self.fps = 30000 / 1001
         self.items, self.space, self.info = {1: [], 2: [], 3: []}, {}, {}
-        self.frames, self.graphics, self.cubes = 0, None, {}
+        self.frames, self.graphics = 0, None
+        self.luts, self.cubes = {}, {}
         self.audio, self.voice_gain = {}, 0.0
         self.skipped = []
         self.drawn = self.reused = 0
+        self.seconds = {}
+        self.encoder = None
 
     # -- setup, in the order reel.py calls it
     def connect(self):
-        return subprocess.run(['ffmpeg', '-version'], capture_output=True, text=True).stdout.split('\n')[0][:40]
+        self.encoder = subprocess.run(['ffmpeg', '-version'], capture_output=True, text=True).stdout
+        return self.encoder.split('\n')[0][:40]
 
     def open_project(self, name, fps_str='29.97'):
         self.fps = 30000 / 1001 if fps_str == '29.97' else float(fps_str)
@@ -212,8 +230,23 @@ class FfmpegBackend:
                          'b': geom['h'] * iw / 2, 'sigma': SOFT_SIGMA * iw * geom['w'] / 1.35}
         return True
 
-    def add_graphics(self, captions_mov, cover_mov, frames, cover_frames, first_track=3):
-        self.graphics = (captions_mov, cover_mov if cover_frames > 0 else None, cover_frames)
+    def add_graphics(self, captions, cover, frames, cover_frames, first_track=3):
+        """House cues are static. Key the frames they paint, not their position in the full ASS."""
+        def frame(t):
+            h, m, sec = t.split(':')
+            return math.ceil((int(h) * 3600 + int(m) * 60 + float(sec)) * self.fps - 1e-6)
+
+        header, events = [], []
+        for line in Path(captions).read_text().splitlines():
+            if line.startswith('Dialogue:'):
+                layer, start, end, text = line.split(',', 3)
+                events.append((frame(start), frame(end), layer, text))
+            else:
+                header.append(line)
+        font = Path(self.style['captions']['font'])
+        style = _sha(header, self.style['captions'], hashlib.sha256(font.read_bytes()).hexdigest())
+        art = hashlib.sha256(Path(cover).read_bytes()).hexdigest() if cover_frames else None
+        self.graphics = (captions, font.parent, style, events, cover, cover_frames, art)
 
     def voice_chain(self, gain_db):
         self.voice_gain, self.audio = gain_db, {}
@@ -263,23 +296,25 @@ class FfmpegBackend:
             f += f',pad={fw}:{fh}:{cl - left}:{ct - top}:black'
         return f
 
-    def _seek(self, it, skip=0):
-        """Input args that start decoding on the item's frame `skip` (timeline frames) in."""
+    def _source(self, it, skip=0):
+        """Start the rate converter at the punch's in-point, not at each split inside it."""
         cfps = self.info[it['path']]['fps'] or self.fps
-        t = it['src_in'] / cfps + skip / self.fps
-        return ['-ss', f'{max(0.0, t - 0.5 / cfps):.6f}', '-i', it['path']]
-
-    def _retime(self, it):
-        cfps = self.info[it['path']]['fps'] or self.fps
-        same = abs(cfps - self.fps) < 0.01
-        return 'setpts=PTS-STARTPTS' + ('' if same else f',fps={self._rate()}:start_time=0')
+        first = it['src_in']
+        retime = 'setpts=PTS-STARTPTS'
+        if abs(cfps - self.fps) < 0.01:
+            first += skip
+        else:
+            retime += f',fps={self._rate()}:start_time=0'
+            if skip:
+                retime += f',trim=start_frame={skip},setpts=PTS-STARTPTS'
+        return ['-ss', f'{max(0.0, (first - 0.5) / cfps):.6f}', '-i', it['path']], retime
 
     def _rate(self):
         return '30000/1001' if abs(self.fps - 30000 / 1001) < 1e-3 else f'{self.fps:.5f}'
 
     # -- LUTs
     def _cube_file(self, key, fn):
-        f = self.cache / 'luts' / f'{key}.cube'
+        f = self.cache / 'luts' / f'{_sha(DRAW_CODE, key)}.cube'
         if not f.exists():
             f.parent.mkdir(parents=True, exist_ok=True)
             g = np.linspace(0, 1, GRID)
@@ -290,7 +325,14 @@ class FfmpegBackend:
                 fh.write(f'LUT_3D_SIZE {GRID}\n')
                 np.savetxt(fh, out, fmt='%.6f')
             tmp.replace(f)
-        return f"lut3d=file='{f}':interp=tetrahedral"
+        return f'lut3d=file={filter_path(f)}:interp=tetrahedral'
+
+    def _lut(self, name):
+        """A cache hit needs the LUT identity, not a parsed 3D grid."""
+        if name not in self.luts:
+            path = find_lut(name, self.style_path, self.style)
+            self.luts[name] = (hashlib.sha256(path.read_bytes()).hexdigest()[:16], path)
+        return self.luts[name]
 
     def _color(self, it):
         """(input -> DI, DI with the full vignette, DI -> graded Rec.709) filters; None where not needed."""
@@ -304,20 +346,24 @@ class FfmpegBackend:
         if sp is None:
             raise FfmpegError(f"{Path(it['path']).name} has no input color space (style resolve.grade.camera_input)")
         to = self._cube_file(_sha('in', sp), lambda x: to_di(x, sp))
-        if it['lut'] not in self.cubes:
-            path = find_lut(it['lut'], self.style_path, self.style)
-            self.cubes[it['lut']] = (hashlib.sha256(path.read_bytes()).hexdigest()[:12], read_cube(path))
-        lut_id, cube = self.cubes[it['lut']]
-        look = self._cube_file(_sha('look', it['cdl'], lut_id), lambda x: grade(x, it['cdl'], cube))
+        lut_id, path = self._lut(it['lut'])
+
+        def apply(x):
+            if lut_id not in self.cubes:
+                self.cubes[lut_id] = read_cube(path)
+            return grade(x, it['cdl'], self.cubes[lut_id])
+
+        look = self._cube_file(_sha('look', it['cdl'], lut_id), apply)
         dark = None
         if it['vig']:
             g = it['vig']['gain']
-            dark = self._cube_file(_sha('dark', round(g, 6)), lambda x: dl.di_encode(dl.di_decode(x) * g))
+            dark = self._cube_file(_sha('dark', g), lambda x: dl.di_encode(dl.di_decode(x) * g))
         return to, dark, look
 
     def _mask(self, vig, scale):
         """The vignette's soft ellipse as a 16-bit picture: 0 in the middle, full at the edge."""
-        f = self.cache / 'luts' / f"mask-{_sha({k: round(v, 3) for k, v in vig.items() if k != 'gain'}, scale)}.tif"
+        key = _sha(DRAW_CODE, {k: v for k, v in vig.items() if k != 'gain'}, scale)
+        f = self.cache / 'luts' / f'mask-{key}.tif'
         if not f.exists():
             import cv2
             import tifffile
@@ -350,7 +396,8 @@ class FfmpegBackend:
             sp = self.space.get(it['path'])
             if sp is None:
                 raise FfmpegError(f"{Path(it['path']).name} has no input color space (style resolve.grade.camera_input)")
-            raw = _ff([*self._seek(it, f - it['at']), '-frames:v', '1', '-vf', self._picture(it) + ',format=rgb48le',
+            seek, retime = self._source(it, f - it['at'])
+            raw = _ff([*seek, '-frames:v', '1', '-vf', f'{retime},{self._picture(it)},format=rgb48le',
                        '-f', 'rawvideo', '-'])
             if len(raw) != W * H * 6:
                 raise FfmpegError(f"no frame at {f} in {Path(it['path']).name}")
@@ -375,28 +422,50 @@ class FfmpegBackend:
             box = next((it for it in self.items[3] if it['at'] <= a < it['at'] + it['len']), None)
             yield a, b, self.item_at(a), box
 
+    def _encode(self, scale):
+        """Identical closed-GOP streams; decoding and presentation order are the same."""
+        if scale == 1:
+            codec = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '15', '-maxrate', '25M',
+                     '-bufsize', '30M', '-pix_fmt', 'yuv420p', '-x264-params', 'open-gop=0']
+        else:
+            mb = float((self.style.get('output') or {}).get('video_bitrate_mbps', 65))
+            codec = ['-c:v', 'libx265', '-preset', 'veryfast', '-b:v', f'{mb:g}M', '-maxrate', f'{int(mb * 1.3)}M',
+                     '-bufsize', f'{int(mb * 2)}M', '-pix_fmt', 'yuv420p10le', '-tag:v', 'hvc1',
+                     '-x265-params', 'open-gop=0:log-level=error']
+        return [*codec, '-bf', 0, '-g', 60, '-chroma_sample_location', 'left', '-map_metadata', '-1',
+                '-color_range', 'tv', '-colorspace', 'bt709', '-color_trc', 'bt709',
+                '-color_primaries', 'bt709', '-video_track_timescale', self.clock, '-movie_timescale', self.clock]
+
     def _draw(self, a, b, top, box, scale):
-        """One piece as a near-lossless 10-bit file; cached on everything that shapes its pixels."""
+        """Only cache delivery packets. Regrading a changed caption costs one piece, not a second cache."""
         def look(it):
             if it is None:
                 return None
             st, p = os.stat(it['path']), self.info[it['path']]
             return [it['path'], st.st_size, st.st_mtime_ns, p.get('fps'), p.get('color_range'), p.get('color_space'),
-                    p.get('display'), it['src_in'], a - it['at'],
-                                            it['zoom'], it['pan'], it['tilt'], it['rotation'], it['box'], it['cdl'],
-                                            it['vig'], self.space.get(it['path']), self._color(it)]
-        out = self.cache / 'segments' / f'{_sha(look(top), look(box), b - a, scale, self._rate())}.mkv'
+                    p.get('display'), it['src_in'], a - it['at'], it['zoom'], it['pan'], it['tilt'], it['rotation'],
+                    it['box'], it['cdl'], it['vig'], self.space.get(it['path']),
+                    self._lut(it['lut'])[0] if it['cdl'] is not None else None]
+        cues, hold = [], 0
+        if self.graphics:
+            ass, fonts, style, events, cover, end, art = self.graphics
+            cues = [(max(0, s - a), min(b, e) - a, layer, text)
+                    for s, e, layer, text in events if s < b and e > a]
+            hold = max(0, min(b, end) - a)
+        key = _sha(self.draw_key, look(top), look(box), b - a, (style, cues) if cues else None,
+                   (art, hold) if hold else None)
+        out = self.cache / 'segments' / f'{key}.mp4'
         if out.exists():
             self.reused += 1
             return out
-        out.parent.mkdir(parents=True, exist_ok=True)
         inputs, graph = [], []
 
         def layer(it, tag):
             n = sum(1 for x in inputs if x == '-i')
-            inputs.extend(self._seek(it, a - it['at']))
+            seek, retime = self._source(it, a - it['at'])
+            inputs.extend(seek)
             to, dark, look_lut = self._color(it)
-            base = f'[{n}:v:0]{self._retime(it)},{self._picture(it, scale)}'
+            base = f'[{n}:v:0]{retime},{self._picture(it, scale)}'
             if to is None:
                 graph.append(f'{base}[{tag}]')
             elif look_lut is None:
@@ -415,30 +484,48 @@ class FfmpegBackend:
             x, y = box['box'][0] * scale, box['box'][1] * scale
             graph.append(f'[t][p]overlay={x}:{y}:format=gbrp:eof_action=repeat[o]')
             last = 'o'
-        graph.append(f'[{last}]tpad=stop_mode=clone:stop=3,scale=out_color_matrix=bt709:out_range=tv:'
-                     'flags=accurate_rnd+full_chroma_int,format=yuv422p10le,setsar=1[v]')
-        tmp = out.with_suffix('.part.mkv')
-        _ff([*inputs, '-filter_complex', ';'.join(graph), '-map', '[v]', '-frames:v', b - a, '-r', self._rate(),
-             '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '6', '-g', '30', '-an', tmp])
-        got = count_frames(tmp)
-        if got != b - a:
-            raise FfmpegError(f"{Path(top['path']).name}: drew {got} of {b - a} frames at {a / self.fps:.2f} s "
-                              '(does the clip end early?)')
-        tmp.replace(out)
+        # Pad before compositing: even a held last frame must follow the caption clock.
+        base = f'[{last}]tpad=stop_mode=clone:stop=3,setsar=1,settb=1/({self._rate()}),setpts=N'
+        if cues:
+            # Paint against the global clock, then return to the piece's zero-based timestamps.
+            base += f'+{a},format=gbrp,subtitles={filter_path(ass)}:fontsdir={filter_path(fonts)},setpts=N'
+        if hold:
+            i = inputs.count('-i')
+            inputs.extend(['-i', cover])
+            base += f"[base];[base][{i}:v]overlay=format=gbrp:enable='lt(n,{hold})'"
+        fmt = 'yuv420p' if scale == 1 else 'yuv420p10le'
+        graph.append(base + ',scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,'
+                     f'format={fmt},setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[v]')
+        tmp = out.with_suffix('.part.mp4')
+        try:
+            # One piece per turn, so a small change does not wait for all of another reel.
+            with render_lock() as waited:
+                self.waited += waited
+                _ff([*inputs, '-filter_complex', ';'.join(graph), '-map', '[v]', '-frames:v', b - a, '-r', self._rate(),
+                     *self._encode(scale), '-an', tmp])
+            time.sleep(0.1)                                 # let a waiting reel take the lock
+            got = count_frames(tmp)
+            if got != b - a:
+                raise FfmpegError(f"{Path(top['path']).name}: drew {got} of {b - a} frames at {a / self.fps:.2f} s "
+                                  '(does the clip end early?)')
+            tmp.replace(out)
+        finally:
+            tmp.unlink(missing_ok=True)
         self.drawn += 1
         return out
 
-    def _sound(self, wav):
+    def _sound(self, audio):
         """V1 clips' own audio, joined to the sample, with per-clip gain and frame fades."""
-        parts = []
+        mix = np.empty((round(self.frames / self.fps * SR), 2), np.float32)
         for i, it in enumerate(self.items[1]):
             a, b = (round(f / self.fps * SR) for f in (it['at'], it['at'] + it['len']))
             t, n = it['src_in'] / self.fps, b - a
             raw = _ff(['-ss', f'{t:.6f}', '-i', it['path'], '-t', f'{n / SR + 0.1:.6f}', '-vn', '-ac', '2',
                        '-ar', SR, '-f', 'f32le', '-'])
-            x = np.frombuffer(raw, np.float32).reshape(-1, 2)[:n].copy()
-            if len(x) < n:
-                x = np.pad(x, ((0, n - len(x)), (0, 0)))
+            src = np.frombuffer(raw, np.float32).reshape(-1, 2)[:n]
+            x = mix[a:b]
+            x[:len(src)] = src
+            x[len(src):] = 0
             gain, fades = self.audio.get(i, (None, [0, 0]))
             x *= 10 ** ((self.voice_gain if gain is None else gain) / 20)
             for side, fr in enumerate(fades):
@@ -449,39 +536,57 @@ class FfmpegBackend:
                         x[:k] *= ramp
                     else:
                         x[-k:] *= ramp[::-1]
-            parts.append(x)
-        _ff(['-f', 'f32le', '-ar', SR, '-ac', '2', '-i', '-', '-c:a', 'pcm_f32le', wav],
-            input=np.concatenate(parts).tobytes())
+        mix.tofile(audio)
 
     def render(self, target_dir, name, timeout_s, size=(W, H)):
         scale = size[0] // W
         out = Path(target_dir) / f'{name}.mp4'
-        with render_lock():
+        if self.encoder is None:
+            self.connect()
+        rate = Fraction(self._rate())
+        factor = 1000 if rate.numerator < 1000 else 1
+        self.clock, tick = rate.numerator * factor, rate.denominator * factor
+        self.draw_key = _sha(DRAW_CODE, self.encoder, self._encode(scale), size, self._rate())
+        parts = self.cache / 'segments'
+        parts.mkdir(parents=True, exist_ok=True)
+        # Two builds of one reel share the pieces: the second waits here and then reuses them.
+        with render_lock(parts / 'lock') as busy, tempfile.TemporaryDirectory(dir=parts) as td:
+            start = time.monotonic()
+            self.waited = 0.0
             segs = [self._draw(a, b, top, box, scale) for a, b, top, box in self._pieces()]
-            for old in (self.cache / 'segments').glob('*.mkv'):       # keep only this version's pieces
-                if old not in segs:
+            drawn = time.monotonic()
+            audio = Path(td) / 'voice.f32'
+            self._sound(audio)
+            mixed = time.monotonic()
+            listing = parts / 'list.txt'
+            names = [s.name for s in segs]
+            listing.write_text(''.join(f"file '{name}'\n" for name in names))
+            tmp = Path(td) / 'render.mp4'
+            # concat rounds duration offsets to microseconds. Reclock from packet number instead.
+            _ff(['-f', 'concat', '-auto_convert', '0', '-i', listing, '-f', 'f32le', '-ar', SR, '-ac', 2, '-i', audio,
+                 '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-bsf:v', f'setts=ts=N*{tick}:duration={tick}',
+                 '-video_track_timescale', self.clock, '-movie_timescale', self.clock,
+                 '-c:a', 'aac', '-b:a', '320k', '-movflags', '+faststart', tmp])
+            got = count_frames(tmp)
+            if got != self.frames:
+                raise FfmpegError(f'the render has {got} of {self.frames} frames')
+            tmp.replace(out)
+            # Publish the new generation only after a complete mux. A gain retry is not another edit.
+            index = parts / 'generations.json'
+            current, previous = json.loads(index.read_text()) if index.exists() else ([], [])
+            if names != current:
+                current, previous = names, current
+                staged = Path(td) / index.name
+                staged.write_text(json.dumps([current, previous]))
+                staged.replace(index)
+            keep = set(current + previous)
+            for old in parts.iterdir():
+                if old.suffix in ('.mkv', '.mp4') and old.name not in keep:
                     old.unlink()
-            wav, listing = self.cache / 'segments' / 'voice.wav', self.cache / 'segments' / 'list.txt'
-            self._sound(wav)
-            listing.write_text(''.join("file '{}'\n".format(str(s).replace("'", "'\\''")) for s in segs))
-            args = ['-f', 'concat', '-safe', '0', '-i', listing, '-i', wav]
-            graph, last = [f'[0:v]setpts=N/({self._rate()})/TB,format=gbrp10le[b0]'], 'b0'
-            if self.graphics:
-                cap, cov, n = self.graphics
-                for k, mov in enumerate(m for m in (cap, cov) if m):
-                    args += ['-i', mov]
-                    graph.append(f'[{k + 2}:v]setpts=PTS-STARTPTS[g{k}];[{last}][g{k}]overlay=format=gbrp:'
-                                 f'eof_action=pass[b{k + 1}]')
-                    last = f'b{k + 1}'
-            graph.append(f'[{last}]scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int,'
-                         'format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[v]')
-            _ff([*args, '-filter_complex', ';'.join(graph), '-map', '[v]', '-map', '1:a', '-frames:v', self.frames,
-                 '-r', self._rate(), '-c:v', 'libx264', '-preset', 'fast', '-crf', '14', '-c:a', 'aac', '-b:a', '320k',
-                 '-movflags', '+faststart', out])
-        got = count_frames(out)
-        if got != self.frames:
-            raise FfmpegError(f'the render has {got} of {self.frames} frames')
-        return str(out), {'JobStatus': 'Complete', 'pieces_drawn': self.drawn, 'pieces_reused': self.reused}
+            for k, secs in [('wait', busy + self.waited), ('draw', drawn - start - self.waited), ('mix', mixed - drawn), ('join', time.monotonic() - mixed)]:
+                self.seconds[k] = round(self.seconds.get(k, 0) + secs, 3)
+        return str(out), {'JobStatus': 'Complete', 'pieces_drawn': self.drawn, 'pieces_reused': self.reused,
+                          'seconds': self.seconds}
 
 
 def count_frames(path):

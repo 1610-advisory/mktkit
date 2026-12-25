@@ -5,19 +5,21 @@ description: >
   take is flagged at ingest and the best take is the one that gets cut.
   Reads mlx-whisper word JSON (pauses, fillers, restarts, slate chatter,
   hook length) and optionally a model judge that finds the usable windows
-  of each take and grades the best one. Use when the user says "check these
+  of each take and compares retakes by topic. Use when the user says "check these
   takes", "which take is best", "score the A-roll", "is this take usable",
   "score the takes", "take check", or after organize-shoot transcription
   when Audio JSON is on disk and nothing has been cut yet.
 metadata:
-  version: 1.1.1
+  version: 1.2.0
 ---
 
 # Take check
 
 Scores a raw talking take on what was said. It does not watch the picture, cut the clip, or touch the footage. Run it at ingest, after transcription, and cut the window it names.
 
-Two layers. Layer 1 is deterministic and always runs: speech span, pauses, fillers, immediate repeats, restarts, slate chatter, hook length, whether the last word ends a sentence, low-confidence words, and silence hallucinations. Layer 2 is a model judge. It finds 0 to 3 usable **windows** in the take and the tool grades the **best window**, not the whole raw take. The final verdict is the worse of the hard metrics, the soft metrics measured inside the best window, and the judge verdict after the code enforces the window rules.
+Start with **Topics** in the report. It shows the best source window for each idea across the shoot, plus other attempts in the same take or another take.
+
+Layer 1 always runs. It measures speech, pauses, fillers, repeats, restarts, slate chatter, hook length, sentence endings, low-confidence words and silence hallucinations. Layer 2 is a model judge. It finds up to three usable **windows per part**. The take verdict grades the **best window**, not the whole raw take.
 
 ## Command
 
@@ -40,7 +42,9 @@ python3 <skill>/scripts/take_check.py PATH [PATH ...] \
 
 Pass `--context` from the content note's concept, in generic words if you are writing the command into a public file. The judge uses it. The script does not open or edit the content note.
 
-Outputs go only to `--out-dir`: `<stem>.take.json`, a markdown report (default `<out-dir>/take-report.md`), and the judge cache `<out-dir>/.judge-cache/`. A sibling `../Video/<stem>.{MP4,mp4,MOV,mov}` is probed with ffprobe for duration when it exists. A missing ffprobe is skipped. Nothing is written beside the footage.
+The tool writes `<stem>.take.json`, `topics.json`, `take-report.md` and `.judge-cache/` to `--out-dir`. Use `--report` to put the report elsewhere. A sibling `../Video/<stem>.{MP4,mp4,MOV,mov}` is probed with ffprobe for duration when it exists. A missing ffprobe is skipped. Nothing is written beside the footage.
+
+Pass `--takes <out-dir>/topics.json` or `--takes <out-dir>/<stem>.take.json` to `reel.py prep` to put the matching topics above the clip transcripts in `prep.md`. Each row gives the clip ID and source seconds. These are candidate ranges, not final audio edges.
 
 Thresholds: `resources/take-check.example.json`. `--config` may be that block, or a JSON object with the block under a top-level `take_check` key (a client's `reel-style.json` can carry it). Missing keys fall back to the defaults.
 
@@ -54,7 +58,7 @@ Exit codes: 0 done, 2 bad input or no takes found, 3 only with `--fail-on red` o
 claude -p --model claude-sonnet-5-5 --tools "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --setting-sources "" --disable-slash-commands --no-session-persistence --system-prompt "You are a strict scoring judge. Reply with one JSON object and nothing else."
 ```
 
-The judge runs with its working directory set to a fresh empty temp dir, so no project instructions load. The prompt is written to stdin. Put `{prompt}` in an argv element to pass the prompt as an argument instead. A reply wrapped in markdown fences is fine; the tool pulls the first JSON object out of it.
+The judge runs with its working directory set to a fresh empty temp dir, so no project instructions load. The prompt is written to stdin. Put `{prompt}` in an argv element to pass the prompt as an argument instead. A reply wrapped in markdown fences is fine; the tool reads the first JSON object that passes validation.
 
 Grok through pi is the alternative judge:
 
@@ -62,7 +66,11 @@ Grok through pi is the alternative judge:
 --judge-cmd 'pi -p --no-tools --no-mcp --model xai/grok-4.7 --thinking low'
 ```
 
-`--judge none` skips layer 2. `--jobs` runs judge calls in parallel (default 3). A failed or unparseable reply is retried once with "Reply with JSON only"; after that the take falls back to metrics only.
+`--judge none` skips layer 2. `--jobs` runs judge calls in parallel (default 3). The tool retries a failed part once with "Reply with JSON only". If the judge is off or that retry fails, the part uses its own metrics. The other parts keep their results.
+
+`max_part_s` is the speaking span that fits in a single call (default 240 seconds). Longer takes split at sentence ends, favoring long pauses. Parts usually last 90 to 240 seconds. A pause of `longest_pause_s` or more separates speech even when Whisper misses punctuation. It does not count as proof of a clean ending. A single uninterrupted sentence can exceed the limit. Each part sees a short excerpt on either side for context. The judge marks an idea that continues over a border so the tool can join the two windows.
+
+With more than one window, one last judge call groups retakes by topic. It sees the windows, not the transcripts. Highest score wins; the judge breaks ties. An ID can occur only once. The tool drops unknown IDs and lists missing windows separately. If grouping fails or the judge is off, each window gets its own topic.
 
 **Cache.** A valid judge reply is saved in `<out-dir>/.judge-cache/<sha256 of prompt + judge_cmd>.json`. A re-run with the same prompt and judge reads it and does not call the judge. A changed prompt template, transcript, context, kind, or judge command misses the cache by itself. `--no-judge-cache` neither reads nor writes it.
 
@@ -72,7 +80,7 @@ Each take has a kind. It goes into the prompt and changes the rules.
 
 | kind | what it is | rules |
 |---|---|---|
-| `tip` (default) | a standalone short point for a stranger | stranger hook, one idea, payoff, self-contained. `hook_max_s` soft flag applies. |
+| `tip` (default) | a standalone short point for a stranger | one idea, a hook and a payoff. The editor can lift a strong verbatim line from anywhere inside the window. A plain first line does not lower the judge score. `hook_max_s` still flags a long first sentence. |
 | `episode` | walkthrough, progress update, tour: part of a project series the audience follows | references to the project, the client, "this room", or earlier visits are not `context_missing`. The first window opens on a clear line; no stranger hook needed. |
 | `line` | a one-liner or reel opener | judged only on whether the line is clean and complete. |
 
@@ -84,8 +92,8 @@ A window is at least `min_window_s` long, holds one idea, opens on a clear line,
 
 The code, after the reply:
 
-- Snaps every window in/out to word boundaries. Drops a window that is shorter than the minimum (0.5 s slack), and keeps at most 3. Dropped windows are listed in `judge_dropped` with the reason.
-- Checks each window's `hook_quote` and `payoff_quote` verbatim against the transcript. A failed quote is nulled and listed in `judge_dropped`; the window stays.
+- Snaps every window in/out to word boundaries. Drops a window that is shorter than the minimum (0.5 s slack), and keeps at most 3 per part. A short border fragment can join its other half to meet the minimum. Dropped windows are listed in `judge_dropped` with the reason.
+- Checks each window's `hook_quote` and `payoff_quote` verbatim against the words in that window. A failed quote is nulled and listed in `judge_dropped`; the window stays.
 - Picks the best window (highest score, earliest on a tie). `suggested_in` / `suggested_out` are its in and out. `structure_score` is its score (1 when there is no window).
 - Enforces the verdict:
   - **red** only when there is no valid window. `use` is then `reshoot`, `blooper`, or `voiceover` (`cut`/`trim` become `reshoot`).
@@ -100,13 +108,15 @@ Metric thresholds:
 - **Soft (yellow):** fillers over 4 per minute, more than 15% of words under 0.5 probability, a pause over 2.5 s, last word does not end a sentence, restarts over 3 per minute, and for `tip` only a hook longer than 6 s from the in-point.
 - **Restarts:** a run of 4 to 6 words that repeats within 6 s, or a 3-word run said twice back to back ("the reason we the reason we do this"). A run made only of stopwords (I, you, we, it, the, a, to, be, is, going, gonna, ...) never counts, so "it is going to be" said twice is normal speech. Every restart is listed in `metrics.restarts`; the rate is `metrics.restarts_per_min`.
 
-Without a judge, the verdict comes from the whole-take metrics. Metrics-only `use` is `cut` (green), `trim` (yellow), or `none` (red).
+Without a judge, a short take uses whole-take metrics. A long take gets one window per part, marked `judged: false` with a null score. Read its local `metrics` and `flags` before cutting. A scored window wins over an unjudged one. With no scores the cleanest part wins. Metrics-only `use` is `cut` (green), `trim` (yellow), or `none` (red).
 
 `use` from the judge may also be `voiceover` or `blooper`. Those mean the words are not this picture's A-roll, even if you keep the line.
 
 ## How to read the report
 
-The table is sorted red, then yellow, then green, and within a color by structure score (highest first).
+The **Topics** table gives the best take, source in-out, length, score, hook and other attempts for each topic. In `topics.json`, each entry in `topics` has a `topic`, `best` window and `other_attempts` list. Each `.take.json` keeps the window `id`, `topic` and `topic_best` in `judge.windows`. The `best` flag there is for the take as a whole.
+
+The **Takes** table is sorted red, then yellow, then green, and within a color by structure score (highest first).
 
 | column | meaning |
 |---|---|
@@ -119,9 +129,9 @@ The table is sorted red, then yellow, then green, and within a color by structur
 | hook | the best window's hook quote, trimmed to 60 characters |
 | top reasons | why it is not green |
 
-Yellow and red takes are repeated below the table with every window (best marked), code corrections, the best-window flags, and judge problems with timestamps. "Takes of the same piece" groups stems that differ only by `-TakeN`, `-BCam`, `-PRIMARY`, `-Phone`, or `-False-Start`, and names the best: better verdict, then higher structure score, then fewer fillers. Cut that one. Leave the others.
+Yellow and red takes are repeated below the table with every window (best marked), code corrections, the best-window flags, and judge problems with timestamps. "Takes of the same piece" groups stems that differ only by `-TakeN`, `-BCam`, `-PRIMARY`, `-Phone`, or `-False-Start`, and names the best: better verdict, then higher structure score, then fewer fillers. Use Topics to pick individual ideas from those takes.
 
-`clean_in` in the JSON is the first word after slate chatter ("Ready?", "Yep.", "Action") in the first 8 seconds. Without a judge, start the cut there.
+`clean_in` in the JSON is the first word after slate chatter ("Ready?", "Yep.", "Action") in the first 8 seconds. For a short take without a judge, start there.
 
 ## Calibration
 

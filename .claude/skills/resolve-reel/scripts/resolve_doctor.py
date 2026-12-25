@@ -14,6 +14,9 @@ APP = Path('/Applications/DaVinci Resolve/DaVinci Resolve.app')
 LUT_DIR = Path('/Library/Application Support/Blackmagic Design/DaVinci Resolve/LUT')
 PREFS = Path.home() / 'Library/Preferences/Blackmagic Design/DaVinci Resolve/config.dat'
 HERE = Path(__file__).resolve().parent
+# Set to '' after one good build with a person at the screen: then the route is open to everyone again.
+NOT_READY = ('NOT READY to run on its own: this version has not finished a build in Resolve yet '
+             '(it can stop answering in the middle, and only a person at the screen sees why).')
 
 PING = '''
 import json, sys

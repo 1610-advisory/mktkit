@@ -4,6 +4,7 @@
 import io
 import json
 import os
+import runpy
 import sys
 import tempfile
 import unittest
@@ -655,6 +656,150 @@ class TakeCheckTests(unittest.TestCase):
         self.assertTrue(os.path.basename(seen["cwd"]).startswith("take-check-judge-"))
         self.assertNotEqual(os.path.realpath(seen["cwd"]), os.path.realpath(os.getcwd()))
         self.assertFalse(os.path.exists(seen["cwd"]))
+
+    def _run_topics(self, runner, *paths, extra=()):
+        tc.JUDGE_RUNNER = runner
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(tc.main([*map(str, paths), "--out-dir", str(out), "--jobs", "1", *extra]), 0)
+        return (json.loads((out / f"{paths[0].stem}.take.json").read_text()),
+                json.loads((out / "topics.json").read_text()), (out / "take-report.md").read_text())
+
+    def _long_take(self):
+        # The speaker stops after "corners". Whisper missed that full stop.
+        words = timeline([(0, "Mark the wall first."), (45, "Measure twice before cutting."),
+                          (90, "Start with the corners"), (150, "Work toward the middle."),
+                          (195, "Check the shelf level."), (240, "Seal the cut edges.")], word_s=11, gap=0)
+        return self._write_take("ARoll-Shelves", whisper(words))
+
+    def test_parts_keep_all_topics_join_continuation_and_parse_past_wrong_object(self):
+        calls = []
+
+        def runner(cmd, prompt, timeout):
+            calls.append(prompt)
+            if "Part 1 of 2" in prompt:
+                wins = [{"in": 0, "out": 44, "idea": "marking", "score": 4},
+                        {"in": 45, "out": 89, "idea": "measure", "score": 4},
+                        {"in": 90, "out": 134, "idea": "layout", "score": 5, "continues_after": True}]
+            elif "Part 2 of 2" in prompt:
+                wins = [{"in": 150, "out": 194, "idea": "lay out shelves", "score": 4,
+                         "continues_before": True, "payoff_quote": "Work toward the middle."},
+                        {"in": 195, "out": 239, "idea": "level", "score": 4},
+                        {"in": 240, "out": 284, "idea": "sealing", "score": 3}]
+            else:
+                return "bad grouping", "", 0
+            return 'Example {"ignored":true}\n```json\n' + window_reply(wins) + "\n```", "", 0
+
+        take, run, report = self._run_topics(runner, self._long_take())
+        self.assertEqual(len(calls), 3)  # two parts, one grouping attempt
+        self.assertEqual([(t["best"]["in"], t["best"]["out"]) for t in run["topics"]],
+                         [(0, 44), (45, 89), (90, 194), (195, 239), (240, 284)])
+        self.assertEqual((take["suggested_in"], take["suggested_out"]), (90, 194))
+        self.assertEqual(take["judge"]["windows"][2]["payoff_quote"], "Work toward the middle.")
+        self.assertIn("## Topics", report)
+        self.assertIn("sealing", report)
+        self.assertFalse(next(s for s in take["sentences"] if s["end"] == 134)["complete"])
+
+    def test_two_complete_retakes_at_a_part_border_stay_two(self):
+        def runner(cmd, prompt, timeout):
+            if "Part 1 of 2" in prompt:
+                wins = [{"in": 90, "out": 134, "idea": "layout", "score": 4}]
+            elif "Part 2 of 2" in prompt:
+                wins = [{"in": 150, "out": 194, "idea": "layout", "score": 5}]
+            else:
+                return "bad grouping", "", 0
+            return window_reply(wins), "", 0
+
+        take, _, _ = self._run_topics(runner, self._long_take())
+        self.assertEqual([(w["in"], w["out"]) for w in take["judge"]["windows"]], [(90, 134), (150, 194)])
+
+    def test_times_counted_from_the_part_start_are_asked_again(self):
+        replies = iter([[{"in": 0, "out": 44, "idea": "layout", "score": 5}],
+                        [{"in": 150, "out": 194, "idea": "layout", "score": 5}]])
+
+        def runner(cmd, prompt, timeout):
+            if "Part 2 of 2" in prompt:
+                return window_reply(next(replies)), "", 0
+            return window_reply([{"in": 0, "out": 44, "idea": "marking", "score": 3}]), "", 0
+
+        take, _, _ = self._run_topics(runner, self._long_take())
+        self.assertIsNone(take["judge_error"])
+        self.assertEqual([(w["in"], w["out"]) for w in take["judge"]["windows"]], [(0, 44), (150, 194)])
+
+    def test_missing_final_quote_on_reason_is_recoverable(self):
+        reply = window_reply([{"in": 0.5, "out": 10, "idea": "pricing", "score": 4}])
+        take, prompts, _ = self._run_one("ARoll-Price", whisper(tip_words()), reply[:-2] + "}")
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(take["structure_score"], 4)
+        self.assertEqual(take["judge"]["reason"], "test reply")
+
+    def test_one_failed_part_keeps_good_window_and_local_metrics(self):
+        def runner(cmd, prompt, timeout):
+            if "Part 2 of 2" in prompt:
+                return window_reply([{"in": 195, "out": 239, "score": 4, "idea": "level"}]), "", 0
+            return "no reply", "", 1
+
+        take, run, _ = self._run_topics(runner, self._long_take())
+        self.assertEqual(take["suggested_in"], 195)
+        self.assertIn("Part 1", take["judge_error"])
+        a, b = take["judge"]["windows"]
+        self.assertFalse(a["judged"])
+        self.assertTrue(b["judged"])
+        self.assertEqual(a["metrics"]["longest_pause_s"], 1)
+        self.assertFalse(a["metrics"]["ends_on_sentence"])
+        self.assertEqual(len(run["topics"]), 2)
+
+    def test_disabled_judge_never_suggests_full_long_take(self):
+        take, run, _ = self._run_topics(None, self._long_take(), extra=["--judge", "none"])
+        self.assertEqual(len(run["topics"]), 2)
+        self.assertTrue(all(not t["best"]["judged"] for t in run["topics"]))
+        self.assertEqual((take["suggested_in"], take["suggested_out"]), (150, 284))
+        self.assertNotIn("long_pause", [f["code"] for f in take["window_flags"]])
+
+    def test_custom_limit_shortens_fallback_when_every_call_fails(self):
+        path = self._write_take("ARoll-Plan", whisper(timeline([
+            (10, "Mark the wall first."), (40, "Seal the cut edges.")], word_s=5, gap=0)))
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "style.json"
+            config.write_text(json.dumps({"take_check": {"max_part_s": 30}}))
+            take, run, _ = self._run_topics(lambda *_: ("{}", "", 0), path, extra=["--config", str(config)])
+        self.assertIn("Part 2", take["judge_error"])
+        self.assertEqual([(t["best"]["in"], t["best"]["out"]) for t in run["topics"]], [(10, 30), (40, 60)])
+        self.assertEqual((take["suggested_in"], take["suggested_out"]), (10, 30))
+
+    def test_topic_ids_retakes_and_prep_match_only_supplied_clips(self):
+        paths = [self._write_take(f"ARoll-Price-{i}", whisper(tip_words())) for i in range(3)]
+        replies = iter([window_reply([{"in": 0.5, "out": 11, "idea": "price first", "score": score,
+                                       "hook_quote": "That way nobody gets a surprise bill at the end."}])
+                        for score in (3, 5, 4)])
+
+        def runner(cmd, prompt, timeout):
+            if "Take kind:" in prompt:
+                return next(replies), "", 0
+            return json.dumps({"topics": [{"topic": "pricing", "ids": ["w1", "unknown", "w2", "w1"]},
+                                         {"topic": "again", "ids": ["w2"]}]}), "", 0
+
+        take, run, report = self._run_topics(runner, *paths, extra=["--no-judge-cache"])
+        price, lone = run["topics"]
+        self.assertEqual(price["best"]["take"], paths[1].stem)
+        self.assertEqual([w["id"] for w in price["other_attempts"]], ["w1"])
+        self.assertEqual(lone["best"]["id"], "w3")
+        self.assertIn("That way nobody", report)
+        self.assertIn("pricing", report)
+        prep_md = runpy.run_path(str(tc.HERE.parents[1] / "resolve-reel/scripts/reel.py"))["prep_markdown"]
+        clip = {"path": "clip.mov", "name": "clip.mov", "duration": 12, "valleys": [],
+                "words": str(paths[0].resolve()), "phrases": [], "sheet": None}
+        prep = {"work": "example", "clips": {"C4": clip}}
+        self.assertNotIn("## Topics", prep_md(prep, {}))
+        for source in (take, run):
+            md = prep_md(prep, {}, source)
+            topics = md.split("## Clips")[0]
+            self.assertIn("## Topics", topics)
+            self.assertIn("pricing: C4 [0.50-", topics)
+            self.assertEqual(topics.count("C4"), 1)
+            self.assertIn("retake", topics)
 
     def test_timestamp_format(self):
         self.assertEqual(tc.fmt_ts(65.3), "01:05.3")

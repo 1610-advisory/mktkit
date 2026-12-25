@@ -18,11 +18,13 @@ edit.json:
 
     python3 house_graphics.py edit.json OUT_DIR --style <client>/resources/reel-style.json
 Writes captions.ass/.srt, captions-matte.ass, captions.mov, cover.png, cover.mov.
-Needs Pillow and ffmpeg with libass.
+Needs Pillow, numpy and ffmpeg with libass.
 """
 import argparse
 import importlib.util
+import itertools
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -67,6 +69,8 @@ def need(path, what):
 out = Path(args.out_dir)
 out.mkdir(parents=True, exist_ok=True)
 fps, frames = CFG['fps'], CFG['duration_frames']
+flat = CFG.get('stills_only', False)    # ffmpeg composites the ASS and cover directly on each piece
+SC = int(CFG.get('output_scale', 1) or 1)
 ranges = [(a / fps, b / fps) for a, b in CFG['audio_ranges']]
 cap, cv = STYLE['captions'], STYLE['cover']
 platforms = CFG.get('platforms') or STYLE.get('platforms') or ['instagram_reels', 'youtube_shorts']
@@ -80,27 +84,37 @@ for ws, we, tok in fr.words_from_transcript(Path(CFG['transcript'])):
         pws, _pwe, ptok = words[-1]; words[-1] = (pws, we, ptok + tok); continue
     words.append((ws, we, tok))
 LEAD, TAIL = CFG.get('lead_frames', 4), CFG.get('tail_frames', 3)
-edge = []
-for ws, we, tok in words:
-    for a, b in ranges:
-        if a - LEAD / fps <= ws < a:
-            ws = a                      # audible word that whisper starts a little early
-        if b - TAIL / fps <= ws < b:
-            ws = None                   # word that starts in the last frames: not heard
-            break
-        if a <= ws < b <= (ws + we) / 2 and not any(abs(c - b) <= 2 / fps for c, _d in ranges):
-            ws = None                   # most of it is after the cut (a held tail reaches into it)
-            break
-    if ws is not None:
-        edge.append((ws, we, tok))
+edge, spans = [], []
+for i, (a, b) in enumerate(ranges):
+    # The hook plays again inside the story, so one source second can lie in two cuts, and a word cut
+    # short in one is whole in the other. Give each cut its own clock and its own words.
+    clock = i * 1e5
+    spans.append((a + clock, b + clock))
+    runs_in = i and abs(ranges[i - 1][1] - a) <= 2 / fps        # the take runs on over the join
+    runs_on = i + 1 < len(ranges) and abs(ranges[i + 1][0] - b) <= 2 / fps
+    for ws, we, tok in words:
+        mid = (ws + we) / 2             # a word belongs to the cut that has most of it
+        if ws < a:                      # whisper can start a word early
+            if not (a <= mid or (not runs_in and a - LEAD / fps <= ws)):
+                continue
+            ws = a
+        if b <= mid or (not runs_on and ws >= b - TAIL / fps):
+            continue
+        edge.append((ws + clock, we + clock, tok))
 
 # --- captions ---
 safe = fr.max_safe_zones(SPECS, platforms)
 layout = fr.caption_layout(cap.get('placement', 'safe-lower'), safe, None, None)
-cues = fr.group_caption_cues(fr.map_words_to_output(edge, None, ranges),
+cues = fr.group_caption_cues(fr.map_words_to_output(edge, None, spans),
                              max_chars=cap.get('max_chars_per_line', 32), max_dur=cap.get('max_cue_s', 2.8),
                              min_cue=cap.get('min_cue_s', 0.83), max_lines=cap.get('max_lines', 2),
                              style=cap.get('style', 'phrase'))
+if flat:
+    # ASS rounds to centiseconds. Put each change halfway between two frame samples
+    # so moving a cut by any whole number of frames cannot change its caption picture.
+    def boundary(t):
+        return max(0, (math.ceil(t * fps - 1e-6) - 0.5) / fps)
+    cues = [(boundary(s), boundary(e), text) for s, e, text in cues]
 ass = out / 'captions.ass'
 fr.write_ass(ass, cues, font_name(cap_font), cap.get('size', 64), cap_color,
              alignment=layout['alignment'], margin_l=layout['margin_l'],
@@ -108,26 +122,45 @@ fr.write_ass(ass, cues, font_name(cap_font), cap.get('size', 64), cap_color,
 fr.write_srt(out / 'captions.srt', cues)
 # libass paints colour but leaves alpha at 0 on a transparent source, so render a white
 # matte from the same ASS (primary + outline white, same alphas) and merge it as alpha.
-matte = out / 'captions-matte.ass'
-lines = ass.read_text().splitlines()
-for i, ln in enumerate(lines):
-    if ln.startswith('Style: Default,'):
-        f = ln.split(','); f[3] = '&H00FFFFFF'; f[5] = '&H80FFFFFF'; lines[i] = ','.join(f)
-matte.write_text('\n'.join(lines) + '\n')
-SC = int(CFG.get('output_scale', 1) or 1)   # graphics drawn at SCx the 1080x1920 timeline, fill it exactly
-src = f'color=c=black:s={1080 * SC}x{1920 * SC}:r=30000/1001:d={frames / fps:.4f}'
-fontsdir = cap_font.parent
-subprocess.run(['ffmpeg', '-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', src, '-f', 'lavfi', '-i', src,
-                '-filter_complex',
-                f"[0]subtitles='{ass}':fontsdir='{fontsdir}',format=rgba[c];"
-                f"[1]subtitles='{matte}':fontsdir='{fontsdir}',format=gray[m];"
-                "[c][m]alphamerge,unpremultiply=inplace=1,format=yuva444p10le[v]",
-                '-map', '[v]', '-frames:v', str(frames), '-c:v', 'prores_ks', '-profile:v', '4444',
-                '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16', str(out / 'captions.mov')], check=True)
+if not flat:
+    from ffmpeg_backend import filter_path
+    matte = out / 'captions-matte.ass'
+    lines = ass.read_text().splitlines()
+    for i, ln in enumerate(lines):
+        if ln.startswith('Style: Default,'):
+            f = ln.split(','); f[3] = '&H00FFFFFF'; f[5] = '&H80FFFFFF'; lines[i] = ','.join(f)
+    matte.write_text('\n'.join(lines) + '\n')
+    src = f'color=c=black:s={1080 * SC}x{1920 * SC}:r=30000/1001:d={frames / fps:.4f}'
+    fontsdir = filter_path(cap_font.parent)
+    subprocess.run(['ffmpeg', '-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', src, '-f', 'lavfi', '-i', src,
+                    '-filter_complex',
+                    f"[0]subtitles={filter_path(ass)}:fontsdir={fontsdir},format=rgba[c];"
+                    f"[1]subtitles={filter_path(matte)}:fontsdir={fontsdir},format=gray[m];"
+                    "[c][m]alphamerge,unpremultiply=inplace=1,format=yuva444p10le[v]",
+                    '-map', '[v]', '-frames:v', str(frames), '-c:v', 'prores_ks', '-profile:v', '4444',
+                    '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16', str(out / 'captions.mov')], check=True)
 
 # --- cover: display font, centered or upper-safe, soft shadow ---
 font = ImageFont.truetype(str(need(cv['font'], 'cover font')), cv.get('size', 72) * SC)
-text = CFG['cover_text'].upper() if cv.get('case', 'as-is') == 'upper' else CFG['cover_text']
+text = fr.normalize_cover_newlines(CFG['cover_text'].strip())
+if cv.get('case', 'as-is') == 'upper':
+    text = text.upper()
+room = round(0.86 * 1080 * SC)
+
+
+def widest(rows):
+    return max(font.getlength(row) for row in rows)
+
+
+if '\n' not in text and widest([text]) > room:     # the fewest lines that fit, as even as possible
+    ws = text.split()
+    for n in range(1, min(3, len(ws))):
+        text = '\n'.join(min(([' '.join(ws[a:b]) for a, b in zip((0, *cuts), (*cuts, len(ws)))]
+                              for cuts in itertools.combinations(range(1, len(ws)), n)), key=widest))
+        if widest(text.split('\n')) <= room:
+            break
+if widest(text.split('\n')) > 1080 * SC:
+    sys.exit(f'cover text is wider than the frame: {text!r}; make it shorter')
 canvas = Image.new('RGBA', (1080 * SC, 1920 * SC), (0, 0, 0, 0))
 l, t, r, b = ImageDraw.Draw(canvas).textbbox((0, 0), text, font=font, align='center')
 x = (1080 * SC - (r - l)) // 2 - l
@@ -149,9 +182,10 @@ if sh:
 ImageDraw.Draw(canvas).text((x, y), text, font=font, align='center', fill=cv.get('color', '#FFFFFF'))
 canvas.save(out / 'cover.png')
 cover_frames = round(cv.get('seconds', 2.0) * fps)
-subprocess.run(['ffmpeg', '-y', '-hide_banner', '-loglevel', 'error', '-loop', '1', '-framerate', '30000/1001',
-                '-i', str(out / 'cover.png'), '-frames:v', str(cover_frames), '-c:v', 'prores_ks',
-                '-profile:v', '4444', '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16', str(out / 'cover.mov')], check=True)
+if not flat:
+    subprocess.run(['ffmpeg', '-y', '-hide_banner', '-loglevel', 'error', '-loop', '1', '-framerate', '30000/1001',
+                    '-i', str(out / 'cover.png'), '-frames:v', str(cover_frames), '-c:v', 'prores_ks',
+                    '-profile:v', '4444', '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16', str(out / 'cover.mov')], check=True)
 
 print(f'{len(cues)} cues | platforms {platforms} | safe {safe} | layout {layout} | cover {cover_frames} f at y={y / SC:.0f}')
 for s0, e0, txt in cues:

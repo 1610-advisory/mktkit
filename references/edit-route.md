@@ -7,6 +7,8 @@ last_updated: 2026-12-23
 
 # Choosing an edit route: Resolve or ffmpeg
 
+> **The Resolve route is not ready to run on its own (2026-12-24).** With this version of `reel.py`, no build in Resolve has finished yet: Resolve stopped answering in the middle, and only a person at the screen can see why. A Resolve build stops at once and says so. Use `--route ffmpeg`; it builds the same plan. With a person at the screen, add `--attended`. After one good build, empty `NOT_READY` in `resolve_doctor.py` and delete this note.
+
 **There is one plan: `edit.json`.** `resolve-reel/scripts/reel.py build` draws it on either route. Same cuts, framing, corner box, grade, captions, cover, loudness and QA:
 
 | Route | Command | What it runs on |
@@ -47,7 +49,7 @@ The ffmpeg route does not draw: halation and grain from a `post_drx` node templa
 ## What each route hands over
 
 - **Resolve:** a new Resolve project per piece, the render, and an exported `.drp` next to the source footage. The person can reopen and change it. Mention this when you deliver.
-- **ffmpeg:** the render, `edit.json` and QA output. Changes go back through the agent: edit the plan, build again; only the cuts that changed are drawn again. If the person then wants a project to open, build the same plan with `--route resolve`.
+- **ffmpeg:** the render, `edit.json` and QA output. Edit the plan and build again. A cut can move without a redraw. Only pieces whose picture, captions or cover changed need a new encode. The cache keeps the last two edits so you can undo a drop. The build line and `build-vN.json` show pieces drawn and reused, plus seconds for prep, drawing, sound, joining, finish and QA. To get an editable project, build the same plan with `--route resolve`.
 - **Both:** `<piece>_vN.cuts.json`, the list for the review page. The person taps keep, change or drop for each cut; `reel.py apply` puts the taps in `edit.json`.
 
 ## ffmpeg route: lessons when it must match a Resolve look
@@ -58,6 +60,7 @@ Found when an ffmpeg rebuild of an approved Resolve montage was brought within a
 - Trust automatic white balance unless one colored light is the only source.
 - Do not loudness-normalize natural sound up to a voice target: it raises the noise floor by tens of dB. Keep nat sound low under the in-app music bed.
 - Composite graphics in RGB with an explicit Rec.709 matrix, or the off-white text shifts.
+- ffmpeg draws the captions and cover directly on each piece. It joins the pieces without another encode. Delivery is H.264 at 1080×1920 or 10-bit HEVC at 2160×3840. On either route, finish keeps a matching render's picture and adjusts only the sound.
 - Resolve's Fusion vignette (resolve-reel `apply_grade`) measures as a scene-linear drop inside an ellipse sized in image-width units. On a 9:16 frame it reaches the top and bottom thirds and crushes dark shots at the edges. It is spatial, so match it with two LUTs (plain / full vignette) blended through the mask, not by baking it into one LUT.
 
 ## Never
