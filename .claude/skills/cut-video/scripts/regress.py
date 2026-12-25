@@ -14,6 +14,11 @@ A fixtures directory holds, per fixture:
   <name>.fixture.json    descriptor (schema reel-fixture/1). See
                          resources/fixture.example.json.
 
+A fixture of the edit.json engine (resolve-reel/scripts/reel.py) has "plan": "<name>.edit.json",
+"style": "<reel-style.json>" and "route": "ffmpeg" or "resolve" in place of "manifest". It always
+builds the full-size file. Its gold can be the approved Resolve render of the same plan:
+gold_tolerance.mean_diff_max (0-255) then catches a change of color that SSIM does not see.
+
 Descriptor shape::
 
     {
@@ -64,6 +69,7 @@ from pathlib import Path
 SCRIPTS_DIR = Path(__file__).resolve().parent
 RENDERER = SCRIPTS_DIR / "render-reel.py"
 QA_SCRIPT = SCRIPTS_DIR / "qa-reel.py"
+REEL_SCRIPT = SCRIPTS_DIR.parents[1] / "resolve-reel" / "scripts" / "reel.py"
 
 EXIT_OK = 0
 EXIT_SETUP = 2
@@ -364,6 +370,7 @@ def evaluate_gold(
     duration_s: float | None = None,
     gold_duration_s: float | None = None,
     ssim_min_measured: float | None = None,
+    mean_diff_measured: float | None = None,
 ) -> list[dict]:
     """Gold compare checks. Advisory unless gold_tolerance sets a threshold.
 
@@ -471,6 +478,18 @@ def evaluate_gold(
                             "detail": f"min SSIM {ssim_min_measured:.4f} >= {floor:g}",
                         }
                     )
+
+    limit = gold_tolerance.get("mean_diff_max")
+    if limit is not None:
+        ok = mean_diff_measured is not None and mean_diff_measured <= float(limit)
+        got = "not computed" if mean_diff_measured is None else f"{mean_diff_measured:.2f}"
+        checks.append(
+            {
+                "id": "gold_color",
+                "ok": ok,
+                "detail": f"largest mean difference of a frame {got}, limit {float(limit):g} (0-255)",
+            }
+        )
 
     return checks
 
@@ -927,7 +946,7 @@ def discover_fixtures(root: Path) -> list[Fixture]:
         name = desc.get("name") or path.name.removesuffix(".fixture.json")
         if not isinstance(name, str) or not name.strip():
             raise SetupError(f"fixture missing name: {path}")
-        man = desc.get("manifest")
+        man = desc.get("plan") or desc.get("manifest")
         if not isinstance(man, str) or not man.strip():
             raise SetupError(f"fixture missing manifest: {path}")
         man_path = Path(man)
@@ -1061,16 +1080,35 @@ def compute_ssim_at(out: Path, gold: Path, t: float) -> float | None:
     return parse_ssim_all((r.stderr or "") + (r.stdout or ""))
 
 
-def measure_gold(out: Path, gold: Path) -> dict:
+def mean_diff_at(out: Path, gold: Path, t: float) -> float | None:
+    """Mean absolute RGB difference of one frame, 0-255, on a small copy (grain averages out)."""
+    size = 135 * 240 * 3
+    px = []
+    for p in (out, gold):
+        r = subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", str(p), "-frames:v", "1",
+             "-vf", "scale=135:240:flags=area", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"],
+            capture_output=True,
+        )
+        if len(r.stdout) != size:
+            return None
+        px.append(r.stdout)
+    return sum(abs(a - b) for a, b in zip(*px)) / size
+
+
+def measure_gold(out: Path, gold: Path, color: bool = False) -> dict:
     out_dur = probe_duration(out)
     gold_dur = probe_duration(gold)
     samples: list[dict] = []
     min_ssim: float | None = None
+    diffs: list[float | None] = []
     if out_dur and gold_dur:
         shorter = min(out_dur, gold_dur)
         for t in ssim_sample_times(shorter):
             val = compute_ssim_at(out, gold, t)
             samples.append({"t": t, "ssim": val})
+            if color:
+                diffs.append(mean_diff_at(out, gold, t))
             if val is not None:
                 min_ssim = val if min_ssim is None else min(min_ssim, val)
     delta = None
@@ -1082,6 +1120,7 @@ def measure_gold(out: Path, gold: Path) -> dict:
         "duration_delta_s": delta,
         "ssim_min": min_ssim,
         "ssim_samples": samples,
+        "mean_diff_max": max(diffs) if diffs and None not in diffs else None,
         "soft": True,
         "note": SSIM_NOTE,
     }
@@ -1103,6 +1142,115 @@ def release_lock(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
+
+
+def check_gold(fx: Fixture, output: Path, record: dict, checks: list[dict]) -> None:
+    gold_path = fx.gold_path
+    if gold_path is None:
+        return
+    if not gold_path.is_file():
+        checks.append({"id": "gold", "ok": False, "detail": f"gold missing: {gold_path}"})
+        record["gold"] = {"missing": str(gold_path)}
+        return
+    info = measure_gold(output, gold_path, color="mean_diff_max" in fx.gold_tolerance)
+    record["gold"] = info
+    checks.extend(
+        evaluate_gold(
+            fx.gold_tolerance,
+            duration_s=record["duration_s"],
+            gold_duration_s=info.get("gold_duration_s"),
+            ssim_min_measured=info.get("ssim_min"),
+            mean_diff_measured=info.get("mean_diff_max"),
+        )
+    )
+
+
+def run_plan_fixture(
+    fx: Fixture, *, run_dir: Path, skip_render: bool, timeout_s: float, allow_qa_fail: set[str] | None = None,
+) -> dict:
+    """A fixture of the edit.json engine: build it with reel.py, then the same checks."""
+    fx_dir = run_dir / safe_name(fx.name)
+    fx_dir.mkdir(parents=True, exist_ok=True)
+    checks: list[dict] = []
+    record: dict = {
+        "name": fx.name, "result": "FAIL", "render_s": None, "output": None, "size": None, "duration_s": None,
+        "qa_verdict": None, "qa_fail_ids": [], "punches": None, "punches_expected": fx.expect.get("punch_count"),
+        "hook_present": None, "cover_text": None, "proxy": False, "checks": checks, "gold": None,
+        "contact_sheet": None, "commands": [], "error": None, "render_exit": None, "ok": False,
+    }
+
+    def fail(cid: str, detail: str, result: str = "FAIL") -> dict:
+        checks.append({"id": cid, "ok": False, "detail": detail})
+        record.update(result=result, error=detail)
+        return record
+
+    base = fx.manifest_path.resolve().parent
+    plan = load_json(fx.manifest_path)
+    clips = plan.get("clips") or {}
+    for cid, clip in clips.items():
+        clip = clips[cid] = {"path": clip} if isinstance(clip, str) else clip
+        for key in ("path", "words", "audio"):
+            if clip.get(key):
+                clip[key] = str(base / clip[key])               # an absolute path stays as it is
+    plan.pop("out_dir", None)
+    plan["project"] = f"regress {fx.name}"                       # never the project a person works in
+    edit, build = fx_dir / "edit.json", fx_dir / "build-regress.json"
+    pid = str(plan.get("id") or fx_dir.name)
+    if Path(pid).name != pid:
+        return fail("plan", f"the plan id {pid!r} is not a plain file name")
+    master = fx_dir / f"{pid}_regress.mp4"
+    style = fx.descriptor.get("style")
+    if not style:
+        return fail("plan", 'the descriptor needs "style": the reel-style.json')
+    style = fx.descriptor_path.resolve().parent / style
+    if not skip_render:
+        edit.write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
+        cmd = [sys.executable, str(REEL_SCRIPT), "build", "--edit", str(edit), "--style", str(style),
+               "--version", "regress", "--force", "--route", fx.descriptor.get("route") or "ffmpeg"]
+        record["commands"].append(pretty_cmd(cmd))
+        fd = acquire_lock(run_dir)
+        t0 = time.perf_counter()
+        try:
+            for old in (build, master, master.with_suffix(".cuts.json"), master.with_suffix(".qa.json")):
+                old.unlink(missing_ok=True)                     # a failed build must not pass with an old one's files
+            code, out, err, timed_out = run_timed(cmd, timeout_s)
+        finally:
+            record["render_s"] = time.perf_counter() - t0
+            release_lock(fd)
+        record["render_exit"] = None if timed_out else code
+        if timed_out:
+            return fail("render", f"timeout after {timeout_s:.0f}s", "TIMEOUT")
+        status = load_json(build).get("status") if build.is_file() else None
+        if status not in ("ok", "qa-fail"):                     # the last lines say which gate or step stopped it
+            return fail("render", ((out or err).strip().splitlines() or [f"exit {code}"])[-1])
+    if not master.is_file():
+        return fail("render", f"no {master.name} in {fx_dir}")
+    record.update(output=str(master), size=master.stat().st_size, duration_s=probe_duration(master))
+    cuts = load_json(master.with_suffix(".cuts.json"))["cuts"]
+    qa_path = master.with_suffix(".qa.json")
+    qa = load_json(qa_path) if qa_path.is_file() else None
+    sheet = master.with_suffix(".qa-sheet.jpg")
+    record.update(
+        punches=sum(1 for c in cuts if c["kind"] == "picture"),
+        hook_present=any(c["label"] == "Hook" for c in cuts),
+        cover_text=plan.get("cover_text"),
+        qa_verdict=qa_verdict_of(qa), qa_fail_ids=qa_fail_ids(qa),
+        contact_sheet=str(sheet) if sheet.is_file() else None,
+    )
+    checks.extend(
+        evaluate_expectations(
+            fx.expect, duration_s=record["duration_s"], punch_count=record["punches"],
+            hook_present=record["hook_present"], cover_text=record["cover_text"], qa_verdict=record["qa_verdict"],
+        )
+    )
+    check_gold(fx, master, record, checks)
+    failed = {c["id"] for c in checks if not c["ok"]}
+    if failed == {"qa_verdict"} and record["qa_fail_ids"] and set(record["qa_fail_ids"]) <= (allow_qa_fail or set()):
+        record["note"] = "allowed qa fails: " + ", ".join(record["qa_fail_ids"])
+        failed = set()
+    record["ok"] = not failed
+    record["result"] = "FAIL" if failed else "PASS"
+    return record
 
 
 def run_fixture(
@@ -1358,28 +1506,7 @@ def run_fixture(
         )
     )
 
-    gold_path = fx.gold_path
-    if gold_path is not None:
-        if not gold_path.is_file():
-            checks.append(
-                {
-                    "id": "gold",
-                    "ok": False,
-                    "detail": f"gold missing: {gold_path}",
-                }
-            )
-            record["gold"] = {"missing": str(gold_path)}
-        else:
-            gold_info = measure_gold(output, gold_path)
-            record["gold"] = gold_info
-            checks.extend(
-                evaluate_gold(
-                    fx.gold_tolerance,
-                    duration_s=record["duration_s"],
-                    gold_duration_s=gold_info.get("gold_duration_s"),
-                    ssim_min_measured=gold_info.get("ssim_min"),
-                )
-            )
+    check_gold(fx, output, record, checks)
 
     failed = [c for c in checks if not c.get("ok")]
     if failed:
@@ -1529,6 +1656,9 @@ def print_plan(fixtures: list[Fixture], *, use_proxy: bool, run_dir: Path) -> No
         )
         if not fx.manifest_path.is_file():
             print(f"[regress]   manifest missing: {fx.manifest_path}")
+            continue
+        if fx.descriptor.get("plan"):
+            print(f"[regress]   would: reel.py build --route {fx.descriptor.get('route') or 'ffmpeg'}, full size")
             continue
         man_copy = run_dir / safe_name(fx.name) / "manifest.reel.json"
         cmd, notices = build_render_cmd(man_copy, render_help, use_proxy)
@@ -1694,7 +1824,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         for fx in fixtures:
             print(f"[regress] {fx.name}: start")
-            rec = run_fixture(
+            rec = run_plan_fixture(
+                fx, run_dir=run_dir, skip_render=args.skip_render, timeout_s=timeout_s, allow_qa_fail=allow_qa_fail,
+            ) if fx.descriptor.get("plan") else run_fixture(
                 fx,
                 run_dir=run_dir,
                 use_proxy=use_proxy,

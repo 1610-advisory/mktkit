@@ -1,20 +1,28 @@
 ---
 title: "Choosing an edit route: Resolve or ffmpeg"
-description: "How the agent picks between the resolve-reel (DaVinci Resolve) and cut-video (ffmpeg) routes for a cut, and how it helps the user choose."
+description: "One edit plan, two ways to draw it: how the agent picks DaVinci Resolve or ffmpeg for a cut, and how it helps the user choose."
 status: active
-last_updated: 2026-09-25
+last_updated: 2026-12-23
 ---
 
 # Choosing an edit route: Resolve or ffmpeg
 
-The toolkit has two ways to make a finished vertical video:
+> **The Resolve route is not ready to run on its own (2026-12-24).** With this version of `reel.py`, no build in Resolve has finished yet: Resolve stopped answering in the middle, and only a person at the screen can see why. A Resolve build stops at once and says so. Use `--route ffmpeg`; it builds the same plan. With a person at the screen, add `--attended`. After one good build, empty `NOT_READY` in `resolve_doctor.py` and delete this note.
 
-| Route | Skill | What it runs on |
+**There is one plan: `edit.json`.** `resolve-reel/scripts/reel.py build` draws it on either route. Same cuts, framing, corner box, grade, captions, cover, loudness and QA:
+
+| Route | Command | What it runs on |
 |---|---|---|
-| **Resolve** | `resolve-reel` | DaVinci Resolve Studio through the Resolve MCP, on the machine where Resolve is open |
-| **ffmpeg** | `cut-video` (talking reels, the engine) | Python + ffmpeg anywhere, no screen needed |
+| **Resolve** | `reel.py build --route resolve` | DaVinci Resolve Studio, open on this machine |
+| **ffmpeg** | `reel.py build --route ffmpeg` | Python + ffmpeg, no Resolve and no screen |
 
-Both can reach the same look. On one side-by-side test, a tuned ffmpeg build landed within about 5/255 per shot of the Resolve cut. **The choice is about how the person works, not about quality.** Help them choose. Do not pick silently, and do not ask when the answer is already clear.
+With no `--route`, the build uses the business's `edit_route.default` (else Resolve). To change the route of a piece, build the same `edit.json` with the other `--route`: there is nothing to convert. `reel.py doctor` says in a second if Resolve is ready.
+
+The ffmpeg route does not draw: halation and grain from a `post_drx` node template, Resolve's Dialogue Leveler, and a project file. It reads Canon Log 3 (Cinema Gamut), Rec.709 Gamma 2.4 and sRGB; for another camera it stops and says to use Resolve.
+
+`cut-video` (reel manifests, `render-reel.py`) is the older ffmpeg engine. Keep it for pieces and fixtures that already have a manifest, and for a piece with an `insert`. Do not start a new talking reel on it.
+
+**The choice is about how the person works.** Help them choose. Do not pick silently, and do not ask when the answer is already clear.
 
 ## How to decide (in order)
 
@@ -25,7 +33,7 @@ Both can reach the same look. On one side-by-side test, a tuned ffmpeg build lan
    `default` is `resolve`, `ffmpeg` or `ask`. Use it unless a hard limit below rules it out, and say which route you are using in one line. Also check the business's memory for a stated preference.
 2. **Hard limits** (these override the preference; say why):
    - Resolve MCP not available, Resolve not running and cannot be launched, or the session is headless (a server, a cloud run, an overnight job with the machine asleep) → **ffmpeg**.
-   - The piece is a wordless montage or cinematic cut and the ffmpeg route has no engine for it (cut-video is built for talking reels) → **Resolve**, or a one-off ffmpeg build only if the person asks for one.
+   - The piece is a wordless montage or cinematic cut → **Resolve**, or an ffmpeg build only if the person asks for one.
 3. **Task signals** (when there is no preference, or it is `ask`):
 
    | Points to Resolve | Points to ffmpeg |
@@ -41,7 +49,8 @@ Both can reach the same look. On one side-by-side test, a tuned ffmpeg build lan
 ## What each route hands over
 
 - **Resolve:** a new Resolve project per piece, the render, and an exported `.drp` next to the source footage. The person can reopen and change it. Mention this when you deliver.
-- **ffmpeg:** the render, the manifest / build script, and QA output. Changes go back through the agent: edit the manifest or script, then re-render.
+- **ffmpeg:** the render, `edit.json` and QA output. Edit the plan and build again. A cut can move without a redraw. Only pieces whose picture, captions or cover changed need a new encode. The cache keeps the last two edits so you can undo a drop. The build line and `build-vN.json` show pieces drawn and reused, plus seconds for prep, drawing, sound, joining, finish and QA. To get an editable project, build the same plan with `--route resolve`.
+- **Both:** `<piece>_vN.cuts.json`, the list for the review page. The person taps keep, change or drop for each cut; `reel.py apply` puts the taps in `edit.json`.
 
 ## ffmpeg route: lessons when it must match a Resolve look
 
@@ -51,9 +60,10 @@ Found when an ffmpeg rebuild of an approved Resolve montage was brought within a
 - Trust automatic white balance unless one colored light is the only source.
 - Do not loudness-normalize natural sound up to a voice target: it raises the noise floor by tens of dB. Keep nat sound low under the in-app music bed.
 - Composite graphics in RGB with an explicit Rec.709 matrix, or the off-white text shifts.
+- ffmpeg draws the captions and cover directly on each piece. It joins the pieces without another encode. Delivery is H.264 at 1080×1920 or 10-bit HEVC at 2160×3840. On either route, finish keeps a matching render's picture and adjusts only the sound.
 - Resolve's Fusion vignette (resolve-reel `apply_grade`) measures as a scene-linear drop inside an ellipse sized in image-width units. On a 9:16 frame it reaches the top and bottom thirds and crushes dark shots at the edges. It is spatial, so match it with two LUTs (plain / full vignette) blended through the mask, not by baking it into one LUT.
 
 ## Never
 
 - Switch routes in the middle of a piece without saying so.
-- Build the same piece on both routes unless the person asks for a comparison. If both exist, give each file a route suffix so neither overwrites the other.
+- Build the same version number on both routes: the second one overwrites the first. Use the next version number.

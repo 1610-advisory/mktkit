@@ -1098,6 +1098,9 @@ def thread_args(n: int, *, filter_complex: bool = False) -> list[str]:
     return out
 
 
+FINAL_VIDEO: dict = {}   # set from --video-codec/--video-bitrate; applies to the last encode only
+
+
 def has_videotoolbox() -> bool:
     global _HAS_VIDEOTOOLBOX
     if _HAS_VIDEOTOOLBOX is None:
@@ -1107,6 +1110,11 @@ def has_videotoolbox() -> bool:
         )
         _HAS_VIDEOTOOLBOX = bool(re.search(r"\bh264_videotoolbox\b", r.stdout or ""))
     return _HAS_VIDEOTOOLBOX
+
+
+def has_encoder(name: str) -> bool:
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True)
+    return bool(re.search(rf"\b{name}\b", r.stdout or ""))
 
 
 def resolve_encoder(choice: str, proxy: bool) -> str:
@@ -1129,6 +1137,19 @@ def resolve_encoder(choice: str, proxy: bool) -> str:
 def video_encode_args(
     encoder: str, *, crf: int, preset: str, proxy: bool
 ) -> list[str]:
+    if FINAL_VIDEO.get("codec") == "hevc" and FINAL_VIDEO.get("final"):
+        # 4K upload: HEVC 10-bit at a fixed bitrate (VideoToolbox is hardware, so use a bitrate not a CRF)
+        mbps = FINAL_VIDEO["bitrate"]
+        if not has_encoder("hevc_videotoolbox"):        # not a Mac: same bitrate, in software
+            return [
+                "-c:v", "libx265", "-preset", "medium", "-b:v", f"{mbps}M", "-maxrate", f"{int(mbps * 1.3)}M",
+                "-bufsize", f"{int(mbps * 2)}M", "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1",
+            ]
+        return [
+            "-c:v", "hevc_videotoolbox", "-b:v", f"{mbps}M", "-maxrate", f"{int(mbps * 1.3)}M",
+            "-bufsize", f"{int(mbps * 2)}M", "-profile:v", "main10", "-pix_fmt", "p010le",
+            "-tag:v", "hvc1", "-allow_sw", "1",
+        ]
     if encoder == "h264_videotoolbox":
         return [
             "-c:v", "h264_videotoolbox",
@@ -1658,6 +1679,9 @@ def main() -> int:
     )
     p.add_argument("--width", type=int, default=1080)
     p.add_argument("--height", type=int, default=1920)
+    p.add_argument("--video-codec", choices=["h264", "hevc"], default="h264",
+                   help="final encode; hevc = 10-bit hvc1 for 4K uploads (needs --video-bitrate)")
+    p.add_argument("--video-bitrate", type=int, default=65, help="Mbps for --video-codec hevc (default 65; VideoToolbox lands about a quarter under target)")
     p.add_argument("--crf", type=int, default=18)
     p.add_argument("--preset", default="fast")
     p.add_argument("--force", action="store_true", help="Allow overwriting --output")
@@ -2083,6 +2107,7 @@ def main() -> int:
             a_map = a_lbl
             filter_str = ";".join(fc_all)
 
+        FINAL_VIDEO.update(codec=args.video_codec, bitrate=args.video_bitrate, final=True)
         cmd = [
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
             *thread_args(args.threads, filter_complex=True),

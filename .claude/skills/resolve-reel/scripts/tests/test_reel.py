@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -189,7 +190,7 @@ def test_build_dry_run_plans_resolve_calls(media, tmp_path, monkeypatch):
     bt = next(c[1] for c in b['resolve_calls'] if c[0] == 'build_timeline')
     assert bt['name'] == 'Test - Reel v1'
     assert [x[1:] for x in bt['spine']] == [[119, 228], [2, 288]]             # floor in, ceil out
-    assert bt['punches'][0][1:] == [29, 60, 240]                              # src_in, len, record
+    assert bt['punches'][0][1:] == [29, 60, 240, 60]                          # src_in, len, record, timeline len
     st = next(c[1] for c in b['resolve_calls'] if c[0] == 'set_transform')
     assert st['idx'] == 1 and abs(st['zoom'] - 1.067 * 1.12) < 1e-6
     assert abs(st['pan'] - 4 / 0.9375) < 0.01 or abs(st['pan'] - 4.0) < 0.01  # display-derived calibration
@@ -300,7 +301,8 @@ def test_edges_never_jump_over_a_word_to_find_silence(tmp_path, capsys):
     cc = reel.cut_check()
     plan = {'spine': [{'in': 1.80, 'out': 3.05, 'audio': str(w)}]}
     assert cc.check_edges(plan, str(tmp_path / 'plan.json'), True, 0.40) == 3
-    assert 'NO CLEAN EDGE' in capsys.readouterr().out and plan['spine'][0]['in'] == 1.80
+    assert 'dip' in capsys.readouterr().out and 1.75 < plan['spine'][0]['in'] <= 1.80
+    assert cc.check_edges(plan, str(tmp_path / 'plan.json'), False, 0.40) == 0
 
 
 def test_a_waived_edge_still_moves_off_the_word(media, tmp_path):
@@ -315,6 +317,8 @@ def test_a_waived_edge_still_moves_off_the_word(media, tmp_path):
     assert any(m.startswith('K1 out 8.91->') for m in g['moved']), g['moved']
     assert plan['spine'][1]['src_out'] / plan['fps'] >= 9.0
     assert not any(m.startswith('H in') for m in g['moved'])          # 4.0 s is quiet already
+    assert g['unused_exceptions'] == ['H in', 'K1 out']
+    assert plan['spine'][0]['fades'][0] == 0
 
 
 def test_captions_drop_a_word_that_is_mostly_after_the_cut(media, tmp_path):
@@ -324,6 +328,38 @@ def test_captions_drop_a_word_that_is_mostly_after_the_cut(media, tmp_path):
     g = reel.graphics(plan, json.loads(media['style'].read_text()), str(media['style']), tmp_path, tmp_path / 'c')
     srt = Path(g['srt']).read_text()
     assert 'india' in srt and 'juliet' not in srt
+
+
+def test_captions_have_every_heard_word_of_each_cut(media, tmp_path):
+    # The hook plays again inside the story, one word starts before its cut, one runs over a join in one take.
+    said = [('early', 1.0, 1.6), ('one', 1.6, 2.0), ('two', 2.0, 2.4), ('half', 2.4, 3.0), ('three', 3.0, 3.4),
+            ('over', 3.4, 4.0), ('four', 4.0, 4.6)]
+    words = tmp_path / 'said.json'
+    words.write_text(json.dumps({'segments': [{'words': [{'word': ' ' + w, 'start': a, 'end': b} for w, a, b in said]}]}))
+    style = json.loads(media['style'].read_text())
+    plan = {'clips': {'C': {'words': str(words)}}, 'fps': 30, 'total': 160, 'lead_frames': 4, 'tail_frames': 3,
+            'cover_text': 'Title', 'platforms': ['instagram_reels'],
+            'spine': [{'clip': 'C', 'src_in': 48, 'src_out': 78},      # one two (half is cut)
+                      {'clip': 'C', 'src_in': 36, 'src_out': 108},     # early one two half three (over goes on)
+                      {'clip': 'C', 'src_in': 108, 'src_out': 138}]}   # over four
+    g = reel.graphics(plan, style, str(media['style']), tmp_path, tmp_path / 'c', stills_only=True)
+    text = ' '.join(x for x in Path(g['srt']).read_text().split('\n') if x and not x[0].isdigit())
+    assert text.split() == 'one two early one two half three over four'.split()
+
+
+def test_captions_of_one_clip_never_show_over_another(media, tmp_path):
+    clips = {}
+    for i, name in enumerate(['alpha', 'bravo', 'charlie', 'delta']):
+        clips[f'C{i}'] = {'words': str(tmp_path / f'{i}.json')}
+        reel.write_json(tmp_path / f'{i}.json', {'segments': [{'words': [
+            {'word': f'{name}{n}', 'start': n, 'end': n + 0.6} for n in range(20)]}]})
+    order = [('C0', 1), ('C1', 1), ('C2', 1), ('C3', 5), ('C0', 6)]
+    plan = {'clips': clips, 'fps': 30, 'total': 300, 'lead_frames': 4, 'tail_frames': 3, 'cover_text': 'Title',
+            'platforms': ['instagram_reels'],
+            'spine': [{'clip': c, 'src_in': a * 30, 'src_out': a * 30 + 60} for c, a in order]}
+    g = reel.graphics(plan, json.loads(media['style'].read_text()), str(media['style']), tmp_path, tmp_path / 'c', stills_only=True)
+    text = ' '.join(x for x in Path(g['srt']).read_text().split('\n') if x and not x[0].isdigit())
+    assert text.split() == 'alpha1 alpha2 bravo1 bravo2 charlie1 charlie2 delta5 delta6 alpha6 alpha7'.split()
 
 
 def test_words_check_edge_cases(media, tmp_path, monkeypatch):
@@ -345,6 +381,20 @@ def test_words_check_edge_cases(media, tmp_path, monkeypatch):
     monkeypatch.setenv('FAKE_HEARD', heard(cut))
     c = reel.check_words(video, cut, tmp_path)
     assert c['status'] == 'fail' and 'juliet' in c['detail']
+
+
+def test_half_a_word_at_a_clean_edge_is_a_warning(media, tmp_path, monkeypatch):
+    video = make_clip(tmp_path / 'master.mp4', 13.0)
+    doc = edit_doc(media)
+    doc['spine'][1]['out_s'] = 8.80                                   # 55% of "juliet" by an early transcript
+    plan = reel.normalize(doc, tmp_path / 'edit.json', json.loads(media['style'].read_text()))
+    monkeypatch.setenv('FAKE_HEARD', ' '.join(
+        w[2] for s in plan['spine'] for w in reel.load_words(str(media['words']))
+        if s['src_in'] <= (w[0] + w[1]) / 2 * plan['fps'] < s['src_out'] and 'juliet' not in w[2]))
+    for cut, status in ((True, 'fail'), (False, 'warn')):             # the sound at the edge decides
+        monkeypatch.setattr(reel, 'cuts_sound', lambda *a: cut)
+        got = reel.check_words(video, plan, tmp_path)
+        assert got['status'] == status and 'juliet' in got['detail']
 
 
 def test_a_hand_set_cdl_is_not_a_passthrough():
@@ -497,6 +547,41 @@ def test_resolve_backend_injects_resolve_into_resolve_ops(monkeypatch):
     assert be.open_project('Test Project') == 'opened'
 
 
+def test_new_project_on_a_fresh_resolve(monkeypatch):
+    from unittest import mock
+    fake = mock.MagicMock(name='resolve')
+    pm = fake.GetProjectManager.return_value
+    cur = pm.GetCurrentProject.return_value
+    pm.GetProjectListInCurrentFolder.return_value = ['Other']
+    monkeypatch.setattr(reel, 'connect_resolve', lambda: fake)
+    monkeypatch.setattr(reel.time, 'sleep', lambda s: None)
+    be = reel.ResolveBackend()
+    be.connect()
+    cur.GetName.return_value, cur.GetTimelineCount.return_value = 'Untitled Project', 0
+    root = cur.GetMediaPool.return_value.GetRootFolder.return_value
+    root.GetClipList.return_value, root.GetSubFolderList.return_value = [], []
+    pm.CreateProject.side_effect = [None, mock.MagicMock()]
+    assert be.open_project('New') == 'created'                      # the second try, from a page
+    fake.OpenPage.assert_called_once_with('media')
+    pm.SaveProject.assert_not_called()
+    pm.CreateProject.side_effect = [None, None]
+    with pytest.raises(RuntimeError, match='gives no reason'):      # not "project exists"
+        be.open_project('New')
+    pm.CreateProject.side_effect = None
+    root.GetSubFolderList.return_value = ['Bin']                    # work in it, or no answer: saved first
+    be.open_project('New')
+    root.GetSubFolderList.return_value, root.GetClipList.return_value = [], None
+    be.open_project('New')
+    cur.GetMediaPool.return_value = None
+    be.open_project('New')
+    assert pm.SaveProject.call_count == 3
+    pm.CreateProject.reset_mock()
+    pm.SaveProject.return_value = False                             # not saved: nothing is replaced
+    with pytest.raises(RuntimeError, match='could not save'):
+        be.open_project('New')
+    pm.CreateProject.assert_not_called()
+
+
 def test_build_refuses_when_lock_held(media, tmp_path, monkeypatch):
     monkeypatch.setenv('REEL_LOCK', str(tmp_path / 'resolve.lock'))
     reel.lock_acquire('other-session', 'busy', pid=os.getpid())
@@ -506,6 +591,37 @@ def test_build_refuses_when_lock_held(media, tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------- qa
+
+def draw_cover(path, media, text='TEST COVER'):
+    from PIL import Image, ImageDraw, ImageFont
+    im = Image.new('RGBA', (1080, 1920))
+    ImageDraw.Draw(im).text((540, 900), text, font=ImageFont.truetype(str(media['dir'] / 'font.ttf'), 110),
+                            fill=(242, 237, 224, 255), anchor='mm')
+    im.save(path)
+    return im
+
+
+def test_cover_check_reads_the_letters_not_the_background(media, tmp_path):
+    from PIL import Image
+    sky = Image.new('RGB', (1080, 1920), (236, 233, 224))        # a bright sky, close to the cover color
+    sky.paste((120, 90, 70), (300, 600, 780, 1300))              # a face
+    cover = draw_cover(tmp_path / 'cover.png', media)
+    on = sky.copy()
+    on.paste(cover, mask=cover)
+    other = sky.copy()
+    other.paste(draw_cover(tmp_path / 'other.png', media, 'NOT THIS ONE'), mask=Image.open(tmp_path / 'other.png'))
+
+    def check(frame):
+        grabs = {}
+        for n, im in ((15, frame), (40, sky)):
+            grabs[n] = tmp_path / f'{n}.png'
+            im.save(grabs[n])
+        return reel.cover_present(tmp_path / 'captions.ass', 30, grabs)[0]
+    assert check(on) == 'pass'
+    assert check(sky) == 'fail'
+    assert check(other) == 'fail'
+    assert reel.cover_present(None, 30, {}) == ('na', None)
+
 
 def test_qa_on_synthetic_video(media, tmp_path):
     work = tmp_path / 'qa'
@@ -525,6 +641,7 @@ def test_qa_on_synthetic_video(media, tmp_path):
                    'Dialogue: 0,0:00:00.00,0:00:01.50,Default,,0,0,0,,gamma delta\n'
                    'Dialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,echo foxtrot\n'
                    'Dialogue: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,forbiddenword here\n')
+    draw_cover(work / 'cover.png', media)
     r = cli('qa', '--video', video, '--edit', ep, '--ass', ass, '--style', media['style'])
     assert r.returncode == 3, r.stdout + r.stderr                # no cover drawn, banned word in captions
     assert len(r.stdout.strip().splitlines()) <= 10
@@ -818,3 +935,369 @@ def test_lock_same_owner_other_live_pid_queues(tmp_path, monkeypatch):
     assert reel.lock_acquire('biz', pid=os.getpid())[0] is False   # same process re-enters
     assert reel.lock_acquire('biz')[0] is False                    # manual pid-less hold re-enters
     reel.lock_release('biz')
+
+
+def test_pip_box_geometry_and_snap():
+    """The corner box lands where the config says, shows the full width of its segment's frame,
+    swaps crop top/bottom on a 90-degree flagged clip (measured in Resolve 21.1), and a pip punch a
+    few frames off its segment edges snaps onto them."""
+    spine = [{'k': 'S1', 'clip': 'C1', 'src_in': 100, 'src_out': 400, 'rec_in': 0, 'rec_out': 300,
+              'zoom': 1.067, 'pan': 0.0, 'tilt': 0.0, 'rotation': 0.0},
+             {'k': 'S2', 'clip': 'C1', 'src_in': 500, 'src_out': 700, 'rec_in': 300, 'rec_out': 500,
+              'zoom': 1.387, 'pan': 0.0, 'tilt': -120.0, 'rotation': 0.0}]
+    punches = [{'k': 'P1', 'at': 3, 'len': 294, 'src_in': 600, 'len_src': 588, 'pip': 'tr'},
+               {'k': 'P2', 'at': 302, 'len': 195, 'src_in': 1400, 'len_src': 390, 'pip': 'tl'}]
+    probes = {'C1': {'display': [2160, 4096], 'rotation': 90}}     # DCI 4K shot vertical
+    cfg = dict(reel.PIP_DEFAULTS, w=324, h=432, margin=36, top=170, view_w=1080)
+    pips = reel.pip_items(spine, punches, probes, cfg)
+    assert [q['seg'] for q in pips] == ['S1', 'S2']
+    tr, tl = pips
+    assert tr['box'] == [720, 170, 1044, 602] and tl['box'] == [36, 170, 360, 602]
+    assert tr['zoom'] == pytest.approx(1.067 * 324 / 1080, abs=1e-3)
+    # full width shown: no side crop at zoom 1.067 on a 1012.5-wide fit; vertical crop swapped (rotation 90)
+    assert tr['crop']['CropLeft'] == pytest.approx(0, abs=1) and tr['crop']['CropRight'] == pytest.approx(0, abs=1)
+    unswapped = reel.pip_items(spine, punches, {'C1': {'display': [2160, 4096], 'rotation': 0}}, cfg)[0]['crop']
+    assert tr['crop']['CropTop'] == unswapped['CropBottom'] and tr['crop']['CropBottom'] == unswapped['CropTop']
+    plan = {'spine': spine, 'punches': punches}
+    reel.snap_pip_punches(plan)
+    assert (punches[0]['at'], punches[0]['at'] + punches[0]['len']) == (0, 300)
+    assert punches[0]['src_in'] == 594                          # moved back 3 timeline frames at 2 src/tl
+    assert (punches[1]['at'], punches[1]['at'] + punches[1]['len']) == (300, 500)
+
+
+# ---------------------------------------------------------------- ffmpeg route
+
+def ffmpeg_edit(media, tmp_path, **over):
+    """H and K1 of one take, a 60 fps cutaway, a photo cutaway, a corner box."""
+    fast = tmp_path / 'screen60.mp4'
+    ff('-f', 'lavfi', '-i', 'testsrc2=s=1080x1920:r=60:d=4', '-c:v', 'libx264', '-preset', 'ultrafast',
+       '-pix_fmt', 'yuv420p', fast)
+    photo = tmp_path / 'photo.png'
+    ff('-f', 'lavfi', '-i', 'gradients=s=1600x1200:c0=0x203040:c1=0xc0a070:n=2:d=1:speed=0.00001', '-frames:v', 1, photo)
+    doc = edit_doc(media, **over)
+    doc['clips'].update(C3={'path': str(fast)}, L1={'path': str(photo), 'focus': [0.5, 0.5]})
+    doc['punches'] = [{'k': 'P1', 'clip': 'C3', 'src_in_s': 0.2, 'dur_s': 3.6, 'at_s': 0.0, 'shows': 'screen', 'pip': 'tr'},
+                      {'k': 'P2', 'clip': 'L1', 'src_in_s': 0.1, 'dur_s': 1.5, 'at_s': 8.0, 'shows': 'an old photo'}]
+    doc['grade'] = {'shots': {'A': {'items': ['H', 'K1'], 'look': 'none'}, 'S': {'items': ['P1', 'P2'], 'look': 'none'}}}
+    return write_edit(tmp_path / 'work', doc)
+
+
+def test_ffmpeg_route_builds_the_same_plan(media, tmp_path, monkeypatch):
+    monkeypatch.setenv('REEL_NO_REEXEC', '1')
+    ep = ffmpeg_edit(media, tmp_path)
+
+    def build(ver):
+        a = reel.parser().parse_args(['build', '--edit', str(ep), '--style', str(media['style']),
+                                      '--version', ver, '--route', 'ffmpeg'])
+        code = reel.cmd_build(a)
+        rec = json.loads((ep.parent / f'build-{ver}.json').read_text())
+        assert rec.get('master') or code in (0, 2), rec.get('error')
+        return ep.parent / f'test-piece_{ver}.mp4'
+    before = ep.read_text()
+    v1 = build('v1')
+    plan = reel.normalize(json.loads(ep.read_text()), ep)
+    assert reel.load_module('ffmpeg_backend', reel.SCRIPTS / 'ffmpeg_backend.py').count_frames(v1) == plan['total']
+    assert 'photo.png' in ep.read_text() and str(tmp_path) + '/work' not in before     # the plan names the photo, not its clip
+
+    def at(frame, box):
+        import numpy as np
+        x0, y0, x1, y1 = box
+        r = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(v1), '-vf',
+                            f'select=eq(n\\,{frame}),crop={x1 - x0}:{y1 - y0}:{x0}:{y0}', '-frames:v', '1',
+                            '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'], capture_output=True, check=True)
+        return np.frombuffer(r.stdout, np.uint8).astype(float).reshape(-1, 3).mean(0)
+    p2 = next(p for p in plan['punches'] if p['k'] == 'P2')
+    top = at(p2['at'] + 10, (0, 0, 1080, 300))
+    assert top[0] < 215 and top[0] > top[2] - 90 and top.max() - top.min() < 110       # the photo, not the test pattern
+    # one changed cut: only its piece is drawn again
+    seg = ep.parent / '.reel-cache' / 'segments'
+    first = {p.name for p in seg.iterdir()}
+    doc = json.loads(ep.read_text())
+    doc['spine'][1]['shift_px'] = [4, 60]
+    ep.write_text(json.dumps(doc))
+    build('v2')
+    second = {p.name for p in seg.iterdir()}
+    assert first & second and second - first
+    cuts = json.loads((ep.parent / 'test-piece_v2.cuts.json').read_text())
+    assert [c['k'] for c in cuts['cuts']] == ['H', 'P1', 'K1', 'P2']
+    assert cuts['cuts'][0]['text'] == 'echo. foxtrot golf.' or 'foxtrot' in cuts['cuts'][0]['text']
+
+
+def test_ffmpeg_route_refuses_a_camera_it_does_not_know(media, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv('REEL_NO_REEXEC', '1')
+    ep = ffmpeg_edit(media, tmp_path)
+    doc = json.loads(ep.read_text())
+    doc['clips']['C1']['input'] = 'S-Gamut3.Cine/S-Log3'
+    ep.write_text(json.dumps(doc))
+    a = reel.parser().parse_args(['build', '--edit', str(ep), '--style', str(media['style']), '--version', 'v1',
+                                  '--route', 'ffmpeg'])
+    assert reel.cmd_build(a) != 0
+    assert '--route resolve' in capsys.readouterr().out
+    assert not (ep.parent / 'test-piece_v1.mp4').exists()
+
+
+def test_resolve_route_says_so_before_the_slow_steps(media, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv('REEL_NO_REEXEC', '1')
+    d = reel.doctor_mod()
+    monkeypatch.setattr(reel, 'doctor_mod', lambda: d)
+    monkeypatch.setattr(d, 'running', lambda: False)
+    monkeypatch.setattr(d, 'APP', tmp_path)
+    monkeypatch.setattr(reel, 'graphics', lambda *a, **k: pytest.fail('drew graphics for nothing'), raising=False)
+    ep = write_edit(tmp_path, edit_doc(media))
+    args = ['build', '--edit', str(ep), '--style', str(media['style']), '--version', 'v1', '--route', 'resolve']
+    assert reel.cmd_build(reel.parser().parse_args([*args, '--attended'])) == 3
+    out = capsys.readouterr().out
+    assert 'not open' in out and '--route ffmpeg' in out
+
+
+def test_resolve_route_needs_a_person_until_it_is_proven(media, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv('REEL_NO_REEXEC', '1')
+    d = reel.doctor_mod()
+    monkeypatch.setattr(reel, 'doctor_mod', lambda: d)
+    asked = []
+    monkeypatch.setattr(d, 'resolve_ready', lambda: asked.append(1) or (False, 'Resolve is not open.'))
+    ep = write_edit(tmp_path, edit_doc(media))
+    args = reel.parser().parse_args(['build', '--edit', str(ep), '--style', str(media['style']), '--version', 'v1',
+                                     '--route', 'resolve'])
+    assert reel.cmd_build(args) == 3 and not asked                     # Resolve is not even asked
+    out = capsys.readouterr().out
+    assert 'NOT READY' in out and '--route ffmpeg' in out and '--attended' in out
+    monkeypatch.setattr(d, 'check', lambda *a, **k: [('OK', 'app', 'here', '')])
+    assert reel.cmd_doctor(args) == 3 and '--attended' in capsys.readouterr().out
+    monkeypatch.setattr(d, 'NOT_READY', '')
+    assert reel.cmd_doctor(args) == 0
+    assert reel.cmd_build(args) == 3 and asked
+
+
+# ---------------------------------------------------------------- cut-by-cut review
+
+def reviewed(media, tmp_path, **over):
+    ep = write_edit(tmp_path / 'work', edit_doc(media, **over))
+    doc = json.loads(ep.read_text())
+    return ep, doc, reel.cut_review().plan_id(doc)
+
+
+def answer(ep, plan, cuts, **over):
+    f = ep.parent / 'job.json'
+    f.write_text(json.dumps({'id': 'AC-01-v1', 'cuts_plan': plan, 'cuts': cuts, **over}))
+    return cli('apply', '--edit', ep, '--answers', f)
+
+
+THREE = [{'k': 'H', 'clip': 'C1', 'in_s': 4.0, 'out_s': 7.6, 'framing': 'wide'},
+         {'k': 'K1', 'clip': 'C1', 'in_s': 0.1, 'out_s': 3.6, 'framing': 'tight', 'shift_px': [4, 30]},
+         {'k': 'K2', 'clip': 'C1', 'in_s': 8.0, 'out_s': 9.6, 'framing': 'wide'}]
+
+
+def test_drop_a_talking_cut_moves_the_rest_up(media, tmp_path):
+    punches = [{'k': 'P1', 'clip': 'C2', 'src_in_s': 0.5, 'dur_s': 1.0, 'at_s': 5.0},          # on K1: goes with it
+               {'k': 'P2', 'clip': 'C2', 'src_in_s': 1.0, 'dur_s': 2.0, 'at_s': 2.4},          # runs from H into K1: cut short
+               {'k': 'P3', 'clip': 'C2', 'src_in_s': 1.0, 'dur_s': 1.0, 'at_s': 7.3}]          # on K2: moves with it
+    grade = {'shots': {'A': {'items': ['H', 'K1'], 'stills': {'A1': 30, 'A2': 150}, 'faces': {'A1': [1, 2, 3, 4], 'A2': [1, 2, 3, 4]}},
+                       'B': {'items': ['K2'], 'stills': {'B1': 220}}, 'C': {'items': ['P1']}}}
+    ep, doc, pid = reviewed(media, tmp_path, spine=THREE, punches=punches, grade=grade,
+                            edge_exceptions={'K1 end': 'ok', 'K2 start': 'ok'})
+    was = reel.normalize(doc, ep)
+    r = answer(ep, pid, [{'k': 'K1', 'action': 'drop'}])
+    assert r.returncode == 0, r.stdout + r.stderr
+    new = json.loads(ep.read_text())
+    assert [s['k'] for s in new['spine']] == ['H', 'K2']
+    assert [(s['framing'], s.get('shift_px')) for s in new['spine']] == [('wide', None), ('tight', [4, 30])]   # no jump at the join
+    now = reel.normalize(new, ep)
+    k1 = next(s for s in was['spine'] if s['k'] == 'K1')
+    gone = k1['rec_out'] - k1['rec_in']
+    assert now['spine'][-1]['rec_out'] == was['spine'][-1]['rec_out'] - gone
+    at = lambda plan, k: next(p for p in plan['punches'] if p['k'] == k)
+    assert {p['k'] for p in now['punches']} == {'P2', 'P3'}
+    assert at(now, 'P3')['at'] == at(was, 'P3')['at'] - gone
+    assert abs(at(now, 'P2')['at'] + at(now, 'P2')['len'] - k1['rec_in']) <= 1
+    assert new['grade']['shots']['A'] == {'items': ['H'], 'stills': {'A1': 30}, 'faces': {'A1': [1, 2, 3, 4]}}
+    assert new['grade']['shots']['B'] == {'items': ['K2'], 'stills': {'B1': 220 - gone}} and 'C' not in new['grade']['shots']
+    assert new['edge_exceptions'] == {'K2 start': 'ok'}
+    doc['grade']['shots']['B']['faces'] = {'B1': [1, 2, 3, 4]}                                # a face box is for one shot size
+    ep.write_text(json.dumps(doc))
+    assert answer(ep, pid, [{'k': 'K1', 'action': 'drop'}]).returncode == 0
+    assert json.loads(ep.read_text())['grade']['shots']['B'] == {'items': ['K2']}
+    doc['grade']['shots']['B'].pop('faces')
+    assert json.loads((ep.parent / 'edit.before-AC-01-v1.json').read_text()) == doc           # the reviewed plan is safe
+
+
+def applied(doc, drops):
+    """apply() on a hand-made plan: spine [(k, clip, frames, framing)], punches [(k, at, len)]."""
+    rec, spine = 0, []
+    for i, s in enumerate(doc['spine']):
+        spine.append({**s, 'src_in': i * 1000, 'src_out': i * 1000 + s['n'], 'rec_in': rec, 'rec_out': rec + s['n']})
+        rec += s['n']
+    plan = {'fps': 30, 'spine': spine, 'punches': [{**p, 'len_src': p['len']} for p in doc.get('punches', [])]}
+    cr = reel.cut_review()
+    return cr.apply(doc, plan, [{'k': k, 'action': 'drop'} for k in drops], cr.plan_id(doc))
+
+
+def seg(k, clip='C1', framing='wide', n=120, **kw):
+    return {'k': k, 'clip': clip, 'n': n, 'framing': framing, **kw}
+
+
+def test_a_join_that_loses_its_picture_is_hidden_again():
+    doc = {'spine': [seg('A'), seg('B'), seg('C', framing='tight', shift_px=[1, 2])],
+           'punches': [{'k': 'P1', 'at': 90, 'len': 60}]}
+    applied(doc, ['P1'])
+    assert [s['framing'] for s in doc['spine']] == ['tight', 'wide', 'tight']     # the side with fewer cuts
+    assert doc['spine'][0]['shift_px'] == [1, 2] and 'shift_px' not in doc['spine'][1]
+
+
+def test_a_drop_leaves_the_other_camera_alone():
+    doc = {'spine': [seg('A'), seg('B', framing='tight'), seg('C'), seg('D', clip='C2', shift_px=[9, 9])]}
+    applied(doc, ['B'])
+    assert [(s['k'], s['framing']) for s in doc['spine']] == [('A', 'wide'), ('C', 'tight'), ('D', 'wide')]
+    assert doc['spine'][2]['shift_px'] == [9, 9]
+
+
+def test_grade_numbers_follow_the_stills_that_stay():
+    def doc(ref):
+        return {'spine': [seg('A'), seg('B', framing='tight'), seg('C', clip='C2')], 'grade': {'shots': {
+            'S': {'items': ['A', 'B'], 'stills': {'x': 10, 'y': 130}, 'faces': [[0, [1, 1, 2, 2]], [1, [3, 3, 4, 4]]]},
+            'W': {'items': ['C'], 'match_wall': {'ref_shot': 'S', 'ref_still': ref, 'ref_box': [0, 0, 1, 1]}}}}}
+    d = doc(1)
+    applied(d, ['A'])
+    assert d['grade']['shots']['S'] == {'items': ['B'], 'stills': {'y': 10}, 'faces': {'y': [3, 3, 4, 4]}}
+    assert d['grade']['shots']['W']['match_wall']['ref_still'] == 0
+    d = doc(0)
+    applied(d, ['A'])
+    assert 'match_wall' not in d['grade']['shots']['W']
+
+
+def test_a_picture_stays_on_its_word_when_the_new_join_is_trimmed(media, tmp_path):
+    spine = [{'k': 'A', 'clip': 'C1', 'in': 0, 'out': 120, 'framing': 'wide'},
+             {'k': 'B', 'clip': 'C1', 'in': 240, 'out': 288, 'framing': 'tight'},
+             {'k': 'C', 'clip': 'C1', 'in': 118, 'out': 230, 'framing': 'wide'}]
+    punches = [{'k': 'P1', 'clip': 'C2', 'src_in': 0, 'len': 40, 'at': 198}]                  # source frame 148 of C
+    ep, doc, pid = reviewed(media, tmp_path, spine=spine, hook=None, punches=punches, grade={'shots': {}})
+    r = answer(ep, pid, [{'k': 'B', 'action': 'drop'}])
+    assert r.returncode == 0, r.stdout + r.stderr
+    new = reel.normalize(json.loads(ep.read_text()), ep)
+    c, p = new['spine'][-1], new['punches'][0]
+    assert c['src_in'] + p['at'] - c['rec_in'] == 148
+
+
+def test_a_trimmed_join_moves_stills_and_shortens_the_picture_at_the_end(media, tmp_path):
+    spine = [{'k': 'A', 'clip': 'C1', 'in': 0, 'out': 120, 'framing': 'wide'},
+             {'k': 'B', 'clip': 'C1', 'in': 160, 'out': 280, 'framing': 'tight'},
+             {'k': 'C', 'clip': 'C1', 'in': 118, 'out': 238, 'framing': 'wide'}]
+    ep, doc, pid = reviewed(media, tmp_path, spine=spine, hook=None,
+                            punches=[{'k': 'P1', 'clip': 'C2', 'src_in': 0, 'len': 90, 'at': 270}],
+                            grade={'shots': {'S': {'items': ['A', 'B', 'C'], 'stills': {'x': 10, 'y': 359}}}})
+    r = answer(ep, pid, [{'k': 'B', 'action': 'drop'}])
+    assert r.returncode == 0, r.stdout + r.stderr
+    e = json.loads(ep.read_text())
+    new = reel.normalize(e, ep)
+    assert new['spine'][-1]['rec_out'] == 238 and new['punches'][0]['at'] + new['punches'][0]['len'] == 238
+    assert e['grade']['shots']['S']['stills'] == {'x': 10, 'y': 237}
+
+
+def test_a_cut_trimmed_for_a_dropped_neighbour_keeps_its_length(media, tmp_path):
+    spine = [{'k': 'A', 'clip': 'C1', 'in': 0, 'out': 122, 'framing': 'wide'},
+             {'k': 'B', 'clip': 'C1', 'in': 120, 'out': 160, 'framing': 'tight'},
+             {'k': 'C', 'clip': 'C1', 'in': 180, 'out': 280, 'framing': 'wide'}]
+    ep, doc, pid = reviewed(media, tmp_path, spine=spine, hook=None, grade={'shots': {}},
+                            punches=[{'k': 'P1', 'clip': 'C2', 'src_in': 0, 'len': 40, 'at': 200}])
+    assert answer(ep, pid, [{'k': 'B', 'action': 'drop'}]).returncode == 0
+    new = reel.normalize(json.loads(ep.read_text()), ep)
+    assert new['spine'][0]['rec_out'] == 120 and new['punches'][0]['at'] == 160
+
+
+def test_a_dry_run_leaves_the_record_of_a_real_version(media, tmp_path):
+    ep, doc, _ = reviewed(media, tmp_path)
+    (ep.parent / f"{doc.get('id') or ep.parent.name}_v1.mp4").write_bytes(b'x')
+    (ep.parent / 'build-v1.json').write_text('{"status": "ok"}')
+    cli('build', '--edit', ep, '--style', media['style'], '--version', 'v1', '--dry-run')
+    assert json.loads((ep.parent / 'build-v1.json').read_text()) == {'status': 'ok'}
+    assert json.loads((ep.parent / 'build-v1.dry.json').read_text())['dry_run'] is True
+
+
+def test_a_speaker_who_never_shows_gives_no_color():
+    plan = {'clips': {'C1': {}, 'C2': {}}, 'spine': [{'k': 'A', 'clip': 'C1', 'rec_in': 0, 'rec_out': 100},
+                                                    {'k': 'B', 'clip': 'C1', 'rec_in': 100, 'rec_out': 200}],
+            'punches': [{'k': 'P1', 'clip': 'C2', 'at': 0, 'len': 100}, {'k': 'P2', 'clip': 'C2', 'at': 100, 'len': 40}]}
+    shots, _ = reel.grade_shots({}, plan)
+    assert shots['C1']['stills'] == {'C1_1': 150}                    # not frame 50: a picture lies on it
+    plan['punches'][1]['len'] = 100
+    with pytest.raises(reel.GateError, match='under a picture all the time'):
+        reel.grade_shots({}, plan)
+
+
+def test_a_drop_that_breaks_the_plan_is_refused(media, tmp_path):
+    spine = [{'k': 'A', 'clip': 'C1', 'in_s': 0.0, 'out_s': 4.0, 'framing': 'wide'},
+             {'k': 'B', 'clip': 'C1', 'in_s': 8.0, 'out_s': 9.6, 'framing': 'tight'},
+             {'k': 'C', 'clip': 'C1', 'in_s': 3.6, 'out_s': 7.4, 'framing': 'wide'}]
+    ep, doc, pid = reviewed(media, tmp_path, spine=spine, hook=None, punches=[], grade={'shots': {}})
+    before = ep.read_text()
+    r = answer(ep, pid, [{'k': 'B', 'action': 'drop'}])
+    assert r.returncode == 2 and 'need an editor' in r.stdout, r.stdout + r.stderr
+    assert ep.read_text() == before
+
+
+def test_a_snapped_corner_box_is_written_back():
+    plan = {'fps': 30, 'probes': {'C2': {'fps': 60}},
+            'spine': [{'k': 'A', 'src_in': 0, 'src_out': 100, 'rec_in': 0, 'rec_out': 100},
+                      {'k': 'B', 'src_in': 200, 'src_out': 300, 'rec_in': 100, 'rec_out': 200}],
+            'punches': [{'k': 'P1', 'clip': 'C2', 'at': 99, 'len': 101, 'src_in': 600, 'len_src': 202, 'pip': 'tr'}]}
+    edit = {'spine': [{'in': 0, 'out': 100}, {'in': 200, 'out': 300}],
+            'punches': [{'k': 'P1', 'clip': 'C2', 'at_s': 3.3, 'src_in_s': 10.0, 'dur_s': 3.3667, 'pip': 'tr'}]}
+    reel.snap_pip_punches(plan)
+    out = Path(tempfile.mkdtemp()) / 'edit.json'
+    reel.write_back(edit, out, plan)
+    e = json.loads(out.read_text())['punches'][0]
+    assert (e['at_s'], e['src_in_s'], e['dur_s']) == (3.3333, 10.033333, 3.3333)
+    # not over a neighbour
+    plan['punches'] = [{'k': 'P0', 'clip': 'C2', 'at': 60, 'len': 41, 'src_in': 0, 'len_src': 82},
+                       {'k': 'P1', 'clip': 'C2', 'at': 101, 'len': 99, 'src_in': 600, 'len_src': 198, 'pip': 'tr'}]
+    reel.snap_pip_punches(plan)
+    assert plan['punches'][1]['at'] == 101
+
+
+def test_drop_a_picture_and_pass_a_note_on(media, tmp_path):
+    ep, doc, pid = reviewed(media, tmp_path)
+    r = answer(ep, pid, [{'k': 'P1', 'action': 'drop'}, {'k': 'K1', 'action': 'change', 'note': 'start on "beta"'}],
+               note='Darker cover', comment='Darker cover\nDrop 0:08 ...')
+    assert r.returncode == 0 and r'YOUR CALL K1: DATA: "start on \"beta\""' in r.stdout
+    assert 'whole piece: DATA: "Darker cover"\n' in r.stdout
+    new = json.loads(ep.read_text())
+    assert new['punches'] == [] and new['spine'] == doc['spine'] and list(new['grade']['shots']) == ['A']
+    assert reel.normalize(new, ep)['punches'] == []
+
+
+def test_apply_refuses_what_does_not_fit(media, tmp_path):
+    ep, doc, pid = reviewed(media, tmp_path)
+    before = ep.read_text()
+    for plan, cuts, say in [('other', [{'k': 'P1', 'action': 'drop'}], 'not the plan that was reviewed'),
+                            (pid, [{'k': 'S9', 'action': 'drop'}], 'do not match'),
+                            (pid, [{'k': 'H', 'action': 'drop'}, {'k': 'K1', 'action': 'drop'}], 'nothing is left')]:
+        r = answer(ep, plan, cuts)
+        assert r.returncode == 2 and say in r.stdout, r.stdout + r.stderr
+        assert ep.read_text() == before
+    r = answer(ep, pid, [])
+    assert r.returncode == 0 and ep.read_text() == before
+
+
+def test_drop_the_hook_and_unnamed_cuts(media, tmp_path):
+    spine = [{k: v for k, v in s.items() if k != 'k'} for s in THREE]
+    ep, doc, pid = reviewed(media, tmp_path, spine=spine, hook=None, punches=[], grade={'shots': {}})
+    ks = [s['k'] for s in reel.normalize(doc, ep)['spine']]
+    r = answer(ep, pid, [{'k': ks[0], 'action': 'drop'}])
+    assert r.returncode == 0, r.stdout + r.stderr
+    new = json.loads(ep.read_text())
+    assert [s['k'] for s in new['spine']] == ks[1:]
+    assert reel.normalize(new, ep)['spine'][0]['rec_in'] == 0
+
+
+def test_cut_flashes_finds_one_stray_frame(tmp_path):
+    # 40 grey frames, a cut at 20 (two shades), frame 19 white: the one-frame gap flash
+    v = tmp_path / 'flash.mkv'
+    ff('-f', 'lavfi', '-i', f'color=c=0x404040:s=108x192:r={FPS}:d=1', '-f', 'lavfi',
+       '-i', f'color=c=0x585858:s=108x192:r={FPS}:d=1', '-filter_complex',
+       '[0][1]concat=n=2,trim=end_frame=40,'
+       "geq=lum='if(eq(N,19),255,lum(X,Y))':cb=128:cr=128", '-c:v', 'ffv1', v)
+    plan = {'spine': [{'rec_in': 0}, {'rec_in': 20}], 'punches': [{'at': 30, 'len': 5}]}
+    assert reel.cut_flashes(v, plan) == [19]
+    clean = tmp_path / 'clean.mkv'
+    ff('-i', v, '-vf', "geq=lum='if(eq(N,19),lum(X,Y)*0+64,lum(X,Y))':cb=128:cr=128", '-c:v', 'ffv1', clean)
+    assert reel.cut_flashes(clean, plan) == []
