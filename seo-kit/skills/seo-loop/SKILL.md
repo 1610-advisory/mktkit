@@ -59,15 +59,22 @@ For each open PR of this kind run `gh pr view "$url" --json state,mergedAt`.
 Only for MERGED with a merge date run the first command below. Use the
 date part of mergedAt. Leave closed, unmerged PRs out of measurements.
 Flag lookup errors and closed PRs for a person. A confirmed closed PR
-no longer counts as open for duplicate checks. Then check this kind once.
+no longer counts as open for duplicate checks. When a deploy log or the site
+shows a later live date, record it with the second command: check days count
+from it. Then check this kind once.
 
 ```sh
 uv run "$K/scripts/fix_ledger.py" merged --ledger "$F" --id "$id" --date "$merged_date"
+uv run "$K/scripts/fix_ledger.py" live --ledger "$F" --id "$id" --date "$live_date"
 uv run "$K/scripts/fix_ledger.py" check --ledger "$F" --kind "$kind" \
   --snapshot "$S" --out "$S/checks-$kind.json"
 ```
 
 Put the printed table under **Did last fixes work?** in the report.
+A fix with `check_days` is measured only that many days after it goes live,
+so it shows here only when due. `(early)` means a later check still comes:
+report it, but take no action on it. If the business keeps `$T/CHANGES.md`,
+write the date, value and verdict in that change's result.
 Compare with the proposal baseline. A change must exceed the noise floor
 to count as `moved` (target direction) or `worse` (wrong direction).
 Use zero for crawl counts, 10% of baseline for Search Console and 0.05
@@ -78,9 +85,10 @@ Flag uncertain deployments or changed measurement settings.
 **Keep what worked.** Use the decisions file linked from memory or
 `tracking/seo/decisions.md`. If absent create it with `# SEO decisions`
 and "These measured fixes may be proposed again as PRs without asking."
-Under `## Fix types that work` append one line per new `moved` result
+Under `## Fix types that work` append one line per new final `moved` result
 with date, fix type, ID, PR, metric and before/after. Never override a veto.
-For `no-effect` (three consecutive flat checks) or `worse` write
+For `no-effect` (three consecutive flat checks, or flat on the last check
+day) or a final `worse` write
 "propose revert or drop" in the report for a person. Never revert.
 Check `flat` and `no-data` again next week.
 
@@ -107,6 +115,8 @@ Check `flat` and `no-data` again next week.
   today's numeric baseline using its field map. Skip if unavailable.
   For each PR immediately record its URL, unique slug, target and scope.
   Add `--page` for a page-specific crawl count. Never reuse a slug.
+  For `gsc.*` metrics add `--check-days 14,28,56`: search needs weeks to
+  move, so weekly checks would call a good fix dead too soon.
 
 ```sh
 uv run "$K/scripts/fix_ledger.py" add --ledger "$F" --id "$id" --kind "$kind" \
