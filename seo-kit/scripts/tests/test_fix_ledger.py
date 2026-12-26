@@ -202,7 +202,8 @@ def test_page_clicks_and_position():
         {"page": "https://example.com/", "clicks": 9, "impressions": 90, "position": 1},
         {"page": "https://app.example.com/offer", "clicks": 50, "impressions": 900, "position": 1},
         {"page": "https://example.com/one", "clicks": 0, "impressions": 13, "position": 2.6},
-    ], "inspect": [{"url": "https://example.com"}]}}
+    ], "inspect": [{"url": "https://example.com"}, {"url": "https://example.com/offer"},
+                    {"url": "https://app.example.com/photo.jpg"}]}}
     assert ledger.metric_value(data, "gsc.page./offer.clicks") == 3
     assert ledger.metric_value(data, "gsc.page./offer.position") == 15
     assert ledger.metric_value(data, "gsc.page./none.position") is None

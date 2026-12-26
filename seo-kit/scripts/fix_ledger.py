@@ -22,7 +22,7 @@ gsc.clicks / gsc.impressions        gsc.json summary.clicks / impressions
 gsc.indexed_count                  summary.indexed (inspections that passed)
 gsc.page.<path>.impressions        sum queries[].impressions for matching page
 gsc.page.<path>.clicks             sum queries[].clicks for matching page, only
-                                   the host in inspect[].url (also position)
+                                   this site's host (also position)
 gsc.page.<path>.position           mean queries[].position, weighted by
                                    impressions (lower is better)
 ai.<engine>.mention_rate           ai.json summary[engine].mention_rate
@@ -41,7 +41,7 @@ import sys
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
-from statistics import median
+from statistics import median, mode
 from urllib.parse import urlsplit
 
 from seo_diff import load_snapshot
@@ -63,8 +63,8 @@ def number(value):
 
 def day_counts(text):
     days = sorted({int(day) for day in text.split(",")})
-    if days[0] < 1:
-        raise ValueError("Use day counts of 1 or more")
+    if days[0] < 1 or days[-1] > 365:
+        raise ValueError("Use day counts from 1 to 365")
     return days
 
 
@@ -116,13 +116,14 @@ def metric_value(snapshot, key, page=None):
                 return value if number(value) else None
             path, _, field = name.removeprefix("page.").rpartition(".")
             if name.startswith("page.") and path and field in ("impressions", "clicks", "position"):
-                # A domain property mixes subdomains. For clicks and position
-                # count only this site: the host of the inspected sitemap URLs.
-                # Impressions keep all hosts, as in every baseline so far.
-                hosts = {urlsplit(row["url"]).hostname for row in doc.get("inspect") or []}
                 rows = [row for row in doc["queries"]
-                        if row.get("page") and path_of(row["page"]) == path_of(path)
-                        and (field == "impressions" or urlsplit(row["page"]).hostname in hosts)]
+                        if row.get("page") and path_of(row["page"]) == path_of(path)]
+                if field != "impressions":
+                    # A domain property mixes subdomains. Count only this site:
+                    # the host of most sitemap URLs (images can sit elsewhere).
+                    # Impressions keep all hosts, as in every baseline so far.
+                    hosts = [urlsplit(row["url"]).hostname for row in doc.get("inspect") or []]
+                    rows = [row for row in rows if hosts and urlsplit(row["page"]).hostname == mode(hosts)]
                 if not rows or not all(number(row[field]) for row in rows):
                     return None
                 if field != "position":
