@@ -49,7 +49,7 @@ def add_metric(path, key, *args):
 
 @pytest.mark.parametrize("key", [
     "unknown", "crawl.issues.unknown", "crawl.issues_total.extra", "gsc.unknown",
-    "gsc.page..impressions", "gsc.page./offer.clicks", "lighthouse..performance",
+    "gsc.page..impressions", "gsc.page./offer.ctr", "lighthouse..performance",
     "lighthouse./.unknown", "ai..mention_rate", "ai.openai.calls",
 ])
 def test_add_rejects_unknown_metric_without_snapshot(tmp_path, key):
@@ -193,3 +193,43 @@ def test_retry_with_late_snapshot(tmp_path, metric, expected):
     assert json.loads(out.read_text())[0]["verdict"] == expected
     assert ledger.main(check[:-1] + [str(ledger_path)]) == 1
     assert ledger_path.read_text() == before
+
+
+def test_page_clicks_and_position():
+    data = {"gsc.json": {"queries": [
+        {"page": "https://example.com/offer/", "clicks": 2, "impressions": 30, "position": 10},
+        {"page": "https://example.com/offer", "clicks": 1, "impressions": 10, "position": 30},
+        {"page": "https://example.com/", "clicks": 9, "impressions": 90, "position": 1},
+    ]}}
+    assert ledger.metric_value(data, "gsc.page./offer.clicks") == 3
+    assert ledger.metric_value(data, "gsc.page./offer.position") == 15
+    assert ledger.metric_value(data, "gsc.page./none.position") is None
+    fix = {"metric": "gsc.page./offer.position", "baseline": 15, "target": "down"}
+    assert [ledger.verdict(fix, v) for v in (14.5, 12, 18)] == ["flat", "moved", "worse"]
+
+
+@pytest.mark.parametrize("last, end", [(80, "moved"), (100, "no-effect")])
+def test_check_dates(tmp_path, capsys, last, end):
+    path, out = tmp_path / "fixes.jsonl", tmp_path / "out.json"
+    args = ["--ledger", str(path)]
+    assert ledger.main(["add", *args, "--id", "a", "--kind", "seo", "--pr", "x", "--metric",
+                        "gsc.clicks", "--target", "down", "--baseline", "100",
+                        "--check-dates", "2027-01-08,2027-01-22,2027-02-19"]) == 0
+    assert ledger.main(["merged", *args, "--id", "a", "--date", "2026-12-25"]) == 0
+
+    def check(day, clicks):
+        snapshot = tmp_path / day
+        snapshot.mkdir(exist_ok=True)
+        body = {} if clicks is None else {"summary": {"clicks": clicks}}
+        (snapshot / "gsc.json").write_text(json.dumps(body))
+        assert ledger.main(["check", *args, "--snapshot", str(snapshot), "--out", str(out)]) == 0
+        return [(row["check_date"], row["verdict"]) for row in json.loads(out.read_text())]
+
+    assert check("2027-01-04", 50) == []
+    assert check("2027-01-11", None) == [("2027-01-08", "no-data")]
+    assert check("2027-01-18", 50) == [("2027-01-08", "moved")]
+    assert check("2027-01-19", 50) == []
+    # The +28 run was missed: the next run measures the latest date that is due.
+    assert check("2027-02-22", last) == [("2027-02-19", end)]
+    assert check("2027-03-01", 50) == []
+    assert ledger.read_fixes(path)["a"]["state"] == end

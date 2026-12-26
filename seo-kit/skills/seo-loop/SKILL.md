@@ -68,6 +68,9 @@ uv run "$K/scripts/fix_ledger.py" check --ledger "$F" --kind "$kind" \
 ```
 
 Put the printed table under **Did last fixes work?** in the report.
+A fix with `check_dates` is measured only on those dates (first run on or
+after each), so it shows here only when due. If the business keeps
+`$T/CHANGES.md`, write the date, value and verdict in that change's result.
 Compare with the proposal baseline. A change must exceed the noise floor
 to count as `moved` (target direction) or `worse` (wrong direction).
 Use zero for crawl counts, 10% of baseline for Search Console and 0.05

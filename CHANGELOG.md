@@ -3,6 +3,7 @@
 Plain-language history of the 1610 Marketing Toolkit. Newest first.
 
 ## 2026-12-25
+- seo-kit: a website fix can now have check dates (for example 2, 4 and 8 weeks after it goes live). The weekly check measures it on those dates and keeps it open until the last one, because search results need weeks to move. You can also follow one page's clicks and average position.
 - Reel bench report: wide tables now scroll inside their own box and the contact sheet fits the screen, so the page no longer scrolls sideways.
 - mkt-kit: if your machine has a marketing reference library, the assistant now writes its own draft first and uses the library after that to find what is false, unsafe or missing. In one small blind test this beat a draft made without the library.
 - mkt-kit: before it opens that library, the assistant now checks its own draft first, then reads only the few notes for the job.

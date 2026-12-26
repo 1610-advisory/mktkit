@@ -7,6 +7,11 @@ Track site PRs in tracking/seo/fixes.jsonl. No network or credentials.
 Use add, merged, check and summary. Each event has an id, kind and date.
 Flat and no-data keep a merged fix active. Other verdicts end the check.
 
+A proposed row with check_dates (["2027-01-08", ...]) is measured only once
+per date, by the first check on or after it, and stays active until the last
+date has a value. Rankings need weeks, so early checks don't close it. Rows
+can carry more fields (live_at, pages, before, why, expected, commit, undo).
+
 Metric key                         Snapshot field
 crawl.issues.<code>                crawl.json issues[].code, filter url by --page
 crawl.issues_total                 count issues, filter url by --page
@@ -15,6 +20,9 @@ lighthouse.<page>.performance      results[].scores.performance (points)
 gsc.clicks / gsc.impressions        gsc.json summary.clicks / impressions
 gsc.indexed_count                  summary.indexed (inspections that passed)
 gsc.page.<path>.impressions        sum queries[].impressions for matching page
+gsc.page.<path>.clicks             sum queries[].clicks for matching page
+gsc.page.<path>.position           mean queries[].position, weighted by
+                                   impressions (lower is better)
 ai.<engine>.mention_rate           ai.json summary[engine].mention_rate
 ai.<engine>.citation_rate          summary[engine].citation_rate
 ai.mention_rate / ai.citation_rate mean weighted by calls minus failed
@@ -37,7 +45,7 @@ from urllib.parse import urlsplit
 from seo_diff import load_snapshot
 from site_crawl import SEVERITY
 
-NOISE = {"crawl": 0, "lcp_ms": 1000, "performance": 5, "gsc": 0.10, "ai": 0.05}
+NOISE = {"crawl": 0, "lcp_ms": 1000, "performance": 5, "gsc": 0.10, "position": 1, "ai": 0.05}
 ACTIONS = {"moved": "keep", "worse": "propose revert", "no-effect": "propose revert or drop"}
 
 
@@ -51,6 +59,10 @@ def number(value):
     return type(value) in (float, int) and math.isfinite(value)
 
 
+def iso_dates(text):
+    return sorted(date.fromisoformat(day.strip()).isoformat() for day in text.split(","))
+
+
 def valid_metric(key):
     if key.startswith("crawl.issues."):
         return key.removeprefix("crawl.issues.") in SEVERITY
@@ -59,7 +71,7 @@ def valid_metric(key):
     # Paths and engine names can contain dots, including model versions.
     return any(re.fullmatch(pattern, key) for pattern in (
         r"lighthouse\./\S*\.(?:performance|lcp_ms)",
-        r"gsc\.page\./\S*\.impressions",
+        r"gsc\.page\./\S*\.(?:impressions|clicks|position)",
         r"ai\.(?:[\w:/-]+(?:\.[\w:/-]+)*\.)?(?:mention_rate|citation_rate)",
     ))
 
@@ -97,12 +109,16 @@ def metric_value(snapshot, key, page=None):
                 summary = doc["summary"]
                 value = summary.get(name, summary.get("indexed") if name == "indexed_count" else None)
                 return value if number(value) else None
-            if name.startswith("page.") and name.endswith(".impressions"):
-                path = name.removeprefix("page.").removesuffix(".impressions")
-                if path:
-                    values = [row["impressions"] for row in doc["queries"]
-                              if row.get("page") and path_of(row["page"]) == path_of(path)]
-                    return sum(values) if values and all(map(number, values)) else None
+            path, _, field = name.removeprefix("page.").rpartition(".")
+            if name.startswith("page.") and path and field in ("impressions", "clicks", "position"):
+                rows = [row for row in doc["queries"]
+                        if row.get("page") and path_of(row["page"]) == path_of(path)]
+                if not rows or not all(number(row[field]) for row in rows):
+                    return None
+                if field != "position":
+                    return sum(row[field] for row in rows)
+                shown = sum(row["impressions"] for row in rows)
+                return sum(row["position"] * row["impressions"] for row in rows) / shown if shown else None
         if source == "ai":
             engine, dot, field = name.rpartition(".")
             if field not in ("mention_rate", "citation_rate") or (dot and not engine):
@@ -128,9 +144,10 @@ def verdict(fix, value):
         return "no-data"
     key = fix["metric"]
     source = key.split(".")[0]
-    floor = NOISE[key.rsplit(".", 1)[1] if source == "lighthouse" else source]
+    field = key.rsplit(".", 1)[1]
+    floor = NOISE[field if source == "lighthouse" or field == "position" else source]
     baseline = Decimal(str(fix["baseline"]))
-    noise = Decimal(str(floor)) * (abs(baseline) if source == "gsc" else 1)
+    noise = Decimal(str(floor)) * (abs(baseline) if source == "gsc" and field != "position" else 1)
     delta = Decimal(str(value)) - baseline
     if abs(delta) <= noise:
         return "no-effect" if fix.get("flats", 0) >= 2 else "flat"
@@ -155,7 +172,9 @@ def read_fixes(ledger):
                 result = row["verdict"]
                 fix["flats"] = fix["flats"] + 1 if result == "flat" else 0
                 fix["last"] = row
-                if result in ACTIONS:
+                if row.get("check_date") and result != "no-data":
+                    fix.setdefault("measured", []).append(row["check_date"])
+                if result in ACTIONS and row.get("check_date", "") == max(fix.get("check_dates", [""])):
                     fix["state"] = result
             else:
                 raise ValueError(f"Unknown event: {event}")
@@ -175,6 +194,13 @@ def table(headers, rows):
     return "\n".join([line(headers), line(["---"] * len(headers)), *map(line, rows)]) + "\n"
 
 
+def due_date(fix, today):
+    """The latest check date that has come and has no value yet."""
+    waiting = [d for d in fix["check_dates"] if d <= today]
+    done = fix.get("measured", [])
+    return waiting[-1] if waiting and waiting[-1] not in done else None
+
+
 def check(args, fixes):
     snapshot = load_snapshot(args.snapshot)
     rows = []
@@ -188,6 +214,11 @@ def check(args, fixes):
             continue
         if fix["state"] != "merged":
             continue
+        due = None
+        if fix.get("check_dates"):
+            due = due_date(fix, args.snapshot.name if dated else date.today().isoformat())
+            if not due:
+                continue
         value = metric_value(snapshot, fix["metric"], fix.get("page"))
         if retry and value is None:
             rows.append(last)
@@ -195,6 +226,10 @@ def check(args, fixes):
         row = {k: fix[k] for k in ("id", "kind", "metric", "baseline", "target")}
         row.update(event="checked", date=date.today().isoformat(), snapshot=str(args.snapshot),
                    value=value, verdict=verdict(fix, value))
+        if due:
+            row["check_date"] = due
+            if row["verdict"] in ("flat", "no-effect"):
+                row["verdict"] = "no-effect" if due == max(fix["check_dates"]) else "flat"
         append(args.ledger, row)
         rows.append(row)
     fields = ("id", "metric", "baseline", "value", "verdict")
@@ -222,6 +257,8 @@ def main(argv=None):
             sub.add_argument("--page")
             sub.add_argument("--snapshot")
             sub.add_argument("--note")
+            sub.add_argument("--check-dates", type=iso_dates, metavar="DATE,DATE",
+                             help="measure only on these dates")
         if command == "merged":
             sub.add_argument("--date", type=date.fromisoformat, default=date.today())
         if command == "check":
