@@ -59,10 +59,13 @@ For each open PR of this kind run `gh pr view "$url" --json state,mergedAt`.
 Only for MERGED with a merge date run the first command below. Use the
 date part of mergedAt. Leave closed, unmerged PRs out of measurements.
 Flag lookup errors and closed PRs for a person. A confirmed closed PR
-no longer counts as open for duplicate checks. Then check this kind once.
+no longer counts as open for duplicate checks. When a deploy log or the site
+shows a later live date, record it with the second command: check days count
+from it. Then check this kind once.
 
 ```sh
 uv run "$K/scripts/fix_ledger.py" merged --ledger "$F" --id "$id" --date "$merged_date"
+uv run "$K/scripts/fix_ledger.py" live --ledger "$F" --id "$id" --date "$live_date"
 uv run "$K/scripts/fix_ledger.py" check --ledger "$F" --kind "$kind" \
   --snapshot "$S" --out "$S/checks-$kind.json"
 ```
@@ -76,8 +79,7 @@ Compare with the proposal baseline. A change must exceed the noise floor
 to count as `moved` (target direction) or `worse` (wrong direction).
 Use zero for crawl counts, 10% of baseline for Search Console (at least one
 place for positions) and 0.05 absolute for AI rates. Use the lab thresholds above for speed.
-A merge can precede deployment. When the live date is known, record it with
-`fix_ledger.py live --id "$id" --date YYYY-MM-DD`; check days count from it.
+A merge can precede deployment.
 Flag uncertain deployments or changed measurement settings.
 
 **Keep what worked.** Use the decisions file linked from memory or

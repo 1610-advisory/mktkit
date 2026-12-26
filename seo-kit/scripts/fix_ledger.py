@@ -115,14 +115,18 @@ def metric_value(snapshot, key, page=None):
                 return value if number(value) else None
             path, _, field = name.removeprefix("page.").rpartition(".")
             if name.startswith("page.") and path and field in ("impressions", "clicks", "position"):
+                # A domain property mixes subdomains. The inspected sitemap
+                # URLs say which host is this site.
+                hosts = {urlsplit(row["url"]).hostname for row in doc.get("inspect") or []}
                 rows = [row for row in doc["queries"]
-                        if row.get("page") and path_of(row["page"]) == path_of(path)]
+                        if row.get("page") and path_of(row["page"]) == path_of(path)
+                        and (not hosts or urlsplit(row["page"]).hostname in hosts)]
                 if not rows or not all(number(row[field]) for row in rows):
                     return None
                 if field != "position":
                     return sum(row[field] for row in rows)
                 shown = sum(row["impressions"] for row in rows)
-                return sum(row["position"] * row["impressions"] for row in rows) / shown if shown else None
+                return round(sum(row["position"] * row["impressions"] for row in rows) / shown, 2) if shown else None
         if source == "ai":
             engine, dot, field = name.rpartition(".")
             if field not in ("mention_rate", "citation_rate") or (dot and not engine):
@@ -222,6 +226,9 @@ def check(args, fixes):
         due = None
         if fix.get("check_days"):
             today = args.snapshot.name if dated else date.today().isoformat()
+            # One snapshot fills one check day, and an old one fills none.
+            if today < last.get("day", "") or today == last.get("day") and last["verdict"] != "no-data":
+                continue
             dates = check_dates(fix)
             due = next((d for d in dates if d <= today and d not in fix.get("measured", [])), None)
             if not due:
@@ -234,7 +241,7 @@ def check(args, fixes):
         row.update(event="checked", date=date.today().isoformat(), snapshot=str(args.snapshot),
                    value=value, verdict=verdict(fix, value))
         if due:
-            row.update(check_date=due, final=due == dates[-1])
+            row.update(day=today, check_date=due, final=due == dates[-1])
             if row["verdict"] in ("flat", "no-effect"):
                 row["verdict"] = "no-effect" if row["final"] else "flat"
         append(args.ledger, row)

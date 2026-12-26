@@ -200,13 +200,16 @@ def test_page_clicks_and_position():
         {"page": "https://example.com/offer/", "clicks": 2, "impressions": 30, "position": 10},
         {"page": "https://example.com/offer", "clicks": 1, "impressions": 10, "position": 30},
         {"page": "https://example.com/", "clicks": 9, "impressions": 90, "position": 1},
-    ]}}
+        {"page": "https://app.example.com/offer", "clicks": 50, "impressions": 900, "position": 1},
+        {"page": "https://example.com/one", "clicks": 0, "impressions": 13, "position": 2.6},
+    ], "inspect": [{"url": "https://example.com"}]}}
     assert ledger.metric_value(data, "gsc.page./offer.clicks") == 3
     assert ledger.metric_value(data, "gsc.page./offer.position") == 15
     assert ledger.metric_value(data, "gsc.page./none.position") is None
     fix = {"metric": "gsc.page./offer.position", "baseline": 15, "target": "down"}
     assert [ledger.verdict(fix, v) for v in (13.6, 13, 18)] == ["flat", "moved", "worse"]
-    assert ledger.verdict(dict(fix, baseline=1), 1.9) == "flat"
+    assert ledger.verdict(dict(fix, baseline=1.6), ledger.metric_value(
+        data, "gsc.page./one.position")) == "flat"
 
 
 @pytest.mark.parametrize("last, end", [(80, "moved"), (100, "no-effect"), (150, "worse")])
@@ -234,7 +237,22 @@ def test_check_days(tmp_path, capsys, last, end):
     assert check("2027-01-19", 50) == []
     # No run came between +28 and +56: both are still measured, oldest first.
     assert check("2027-02-22", 100) == [("2027-01-22", "flat", False)]
+    assert check("2027-02-15", 50) == []  # an older snapshot measures nothing
+    assert ledger.main(["check", *args, "--snapshot", str(tmp_path / "2027-02-22"), "--out", str(out)]) == 0
+    assert len(json.loads(out.read_text())) == 1  # the same one again only repeats its result
     assert check("2027-03-01", last) == [("2027-02-19", end, True)]
     assert check("2027-03-08", 50) == []
     assert ledger.read_fixes(path)["a"]["state"] == end
     assert ledger.main(["live", *args, "--id", "a"]) == 1
+
+
+def test_undated_snapshot_fills_one_check_day(tmp_path):
+    path, args = tmp_path / "fixes.jsonl", ["--ledger", str(tmp_path / "fixes.jsonl")]
+    ledger.main(["add", *args, "--id", "a", "--kind", "seo", "--pr", "x", "--metric", "gsc.clicks",
+                 "--target", "up", "--baseline", "100", "--check-days", "14,28"])
+    ledger.main(["live", *args, "--id", "a", "--date", "2020-01-01"])
+    (tmp_path / "gsc.json").write_text('{"summary": {"clicks": 200}}')
+    for _ in range(3):
+        assert ledger.main(["check", *args, "--snapshot", str(tmp_path), "--out", str(tmp_path / "o.json")]) == 0
+    fix = ledger.read_fixes(path)["a"]
+    assert (fix["measured"], fix["state"]) == (["2020-01-15"], "merged")
