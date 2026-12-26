@@ -21,7 +21,8 @@ lighthouse.<page>.performance      results[].scores.performance (points)
 gsc.clicks / gsc.impressions        gsc.json summary.clicks / impressions
 gsc.indexed_count                  summary.indexed (inspections that passed)
 gsc.page.<path>.impressions        sum queries[].impressions for matching page
-gsc.page.<path>.clicks             sum queries[].clicks for matching page
+gsc.page.<path>.clicks             sum queries[].clicks for matching page, only
+                                   the host in inspect[].url (also position)
 gsc.page.<path>.position           mean queries[].position, weighted by
                                    impressions (lower is better)
 ai.<engine>.mention_rate           ai.json summary[engine].mention_rate
@@ -115,12 +116,13 @@ def metric_value(snapshot, key, page=None):
                 return value if number(value) else None
             path, _, field = name.removeprefix("page.").rpartition(".")
             if name.startswith("page.") and path and field in ("impressions", "clicks", "position"):
-                # A domain property mixes subdomains. The inspected sitemap
-                # URLs say which host is this site.
+                # A domain property mixes subdomains. For clicks and position
+                # count only this site: the host of the inspected sitemap URLs.
+                # Impressions keep all hosts, as in every baseline so far.
                 hosts = {urlsplit(row["url"]).hostname for row in doc.get("inspect") or []}
                 rows = [row for row in doc["queries"]
                         if row.get("page") and path_of(row["page"]) == path_of(path)
-                        and (not hosts or urlsplit(row["page"]).hostname in hosts)]
+                        and (field == "impressions" or urlsplit(row["page"]).hostname in hosts)]
                 if not rows or not all(number(row[field]) for row in rows):
                     return None
                 if field != "position":

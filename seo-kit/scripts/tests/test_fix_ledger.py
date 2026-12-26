@@ -206,6 +206,8 @@ def test_page_clicks_and_position():
     assert ledger.metric_value(data, "gsc.page./offer.clicks") == 3
     assert ledger.metric_value(data, "gsc.page./offer.position") == 15
     assert ledger.metric_value(data, "gsc.page./none.position") is None
+    assert ledger.metric_value(data, "gsc.page./offer.impressions") == 940  # all hosts, as before
+    assert ledger.metric_value({"gsc.json": dict(data["gsc.json"], inspect=[])}, "gsc.page./offer.clicks") is None
     fix = {"metric": "gsc.page./offer.position", "baseline": 15, "target": "down"}
     assert [ledger.verdict(fix, v) for v in (13.6, 13, 18)] == ["flat", "moved", "worse"]
     assert ledger.verdict(dict(fix, baseline=1.6), ledger.metric_value(
