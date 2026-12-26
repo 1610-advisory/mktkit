@@ -21,10 +21,6 @@ lighthouse.<page>.performance      results[].scores.performance (points)
 gsc.clicks / gsc.impressions        gsc.json summary.clicks / impressions
 gsc.indexed_count                  summary.indexed (inspections that passed)
 gsc.page.<path>.impressions        sum queries[].impressions for matching page
-gsc.page.<path>.clicks             sum queries[].clicks for matching page, only
-                                   this site's host (also position)
-gsc.page.<path>.position           mean queries[].position, weighted by
-                                   impressions (lower is better)
 ai.<engine>.mention_rate           ai.json summary[engine].mention_rate
 ai.<engine>.citation_rate          summary[engine].citation_rate
 ai.mention_rate / ai.citation_rate mean weighted by calls minus failed
@@ -41,7 +37,7 @@ import sys
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
-from statistics import median, mode
+from statistics import median
 from urllib.parse import urlsplit
 
 from seo_diff import load_snapshot
@@ -76,7 +72,7 @@ def valid_metric(key):
     # Paths and engine names can contain dots, including model versions.
     return any(re.fullmatch(pattern, key) for pattern in (
         r"lighthouse\./\S*\.(?:performance|lcp_ms)",
-        r"gsc\.page\./\S*\.(?:impressions|clicks|position)",
+        r"gsc\.page\./\S*\.impressions",
         r"ai\.(?:[\w:/-]+(?:\.[\w:/-]+)*\.)?(?:mention_rate|citation_rate)",
     ))
 
@@ -114,22 +110,12 @@ def metric_value(snapshot, key, page=None):
                 summary = doc["summary"]
                 value = summary.get(name, summary.get("indexed") if name == "indexed_count" else None)
                 return value if number(value) else None
-            path, _, field = name.removeprefix("page.").rpartition(".")
-            if name.startswith("page.") and path and field in ("impressions", "clicks", "position"):
-                rows = [row for row in doc["queries"]
-                        if row.get("page") and path_of(row["page"]) == path_of(path)]
-                if field != "impressions":
-                    # A domain property mixes subdomains. Count only this site:
-                    # the host of most sitemap URLs (images can sit elsewhere).
-                    # Impressions keep all hosts, as in every baseline so far.
-                    hosts = [urlsplit(row["url"]).hostname for row in doc.get("inspect") or []]
-                    rows = [row for row in rows if hosts and urlsplit(row["page"]).hostname == mode(hosts)]
-                if not rows or not all(number(row[field]) for row in rows):
-                    return None
-                if field != "position":
-                    return sum(row[field] for row in rows)
-                shown = sum(row["impressions"] for row in rows)
-                return round(sum(row["position"] * row["impressions"] for row in rows) / shown, 2) if shown else None
+            if name.startswith("page.") and name.endswith(".impressions"):
+                path = name.removeprefix("page.").removesuffix(".impressions")
+                if path:
+                    values = [row["impressions"] for row in doc["queries"]
+                              if row.get("page") and path_of(row["page"]) == path_of(path)]
+                    return sum(values) if values and all(map(number, values)) else None
         if source == "ai":
             engine, dot, field = name.rpartition(".")
             if field not in ("mention_rate", "citation_rate") or (dot and not engine):
@@ -155,12 +141,9 @@ def verdict(fix, value):
         return "no-data"
     key = fix["metric"]
     source = key.split(".")[0]
-    field = key.rsplit(".", 1)[1]
-    floor = NOISE[field if source == "lighthouse" else source]
+    floor = NOISE[key.rsplit(".", 1)[1] if source == "lighthouse" else source]
     baseline = Decimal(str(fix["baseline"]))
     noise = Decimal(str(floor)) * (abs(baseline) if source == "gsc" else 1)
-    if source == "gsc" and field == "position":
-        noise = max(noise, Decimal(1))  # one place, so 1.0 to 1.2 isn't a fall
     delta = Decimal(str(value)) - baseline
     if abs(delta) <= noise:
         return "no-effect" if fix.get("flats", 0) >= 2 else "flat"
@@ -181,13 +164,14 @@ def read_fixes(ledger):
             fix = fixes[row["id"]]
             if event in ("merged", "live"):
                 fix["state"] = "merged"
-                fix["start"] = row.get("date", fix.get("start"))
+                if row.get("date"):  # a new start date starts the check days again
+                    fix.update(start=row["date"], measured=[])
             elif event == "checked":
                 result = row["verdict"]
                 fix["flats"] = fix["flats"] + 1 if result == "flat" else 0
                 fix["last"] = row
                 if row.get("check_date") and result != "no-data":
-                    fix.setdefault("measured", []).append(row["check_date"])
+                    fix["measured"].append(row["check_date"])
                 if result in ACTIONS and row.get("final", True):
                     fix["state"] = result
             else:

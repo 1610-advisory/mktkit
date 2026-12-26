@@ -49,7 +49,7 @@ def add_metric(path, key, *args):
 
 @pytest.mark.parametrize("key", [
     "unknown", "crawl.issues.unknown", "crawl.issues_total.extra", "gsc.unknown",
-    "gsc.page..impressions", "gsc.page./offer.ctr", "lighthouse..performance",
+    "gsc.page..impressions", "gsc.page./offer.clicks", "lighthouse..performance",
     "lighthouse./.unknown", "ai..mention_rate", "ai.openai.calls",
 ])
 def test_add_rejects_unknown_metric_without_snapshot(tmp_path, key):
@@ -195,26 +195,6 @@ def test_retry_with_late_snapshot(tmp_path, metric, expected):
     assert ledger_path.read_text() == before
 
 
-def test_page_clicks_and_position():
-    data = {"gsc.json": {"queries": [
-        {"page": "https://example.com/offer/", "clicks": 2, "impressions": 30, "position": 10},
-        {"page": "https://example.com/offer", "clicks": 1, "impressions": 10, "position": 30},
-        {"page": "https://example.com/", "clicks": 9, "impressions": 90, "position": 1},
-        {"page": "https://app.example.com/offer", "clicks": 50, "impressions": 900, "position": 1},
-        {"page": "https://example.com/one", "clicks": 0, "impressions": 13, "position": 2.6},
-    ], "inspect": [{"url": "https://example.com"}, {"url": "https://example.com/offer"},
-                    {"url": "https://app.example.com/photo.jpg"}]}}
-    assert ledger.metric_value(data, "gsc.page./offer.clicks") == 3
-    assert ledger.metric_value(data, "gsc.page./offer.position") == 15
-    assert ledger.metric_value(data, "gsc.page./none.position") is None
-    assert ledger.metric_value(data, "gsc.page./offer.impressions") == 940  # all hosts, as before
-    assert ledger.metric_value({"gsc.json": dict(data["gsc.json"], inspect=[])}, "gsc.page./offer.clicks") is None
-    fix = {"metric": "gsc.page./offer.position", "baseline": 15, "target": "down"}
-    assert [ledger.verdict(fix, v) for v in (13.6, 13, 18)] == ["flat", "moved", "worse"]
-    assert ledger.verdict(dict(fix, baseline=1.6), ledger.metric_value(
-        data, "gsc.page./one.position")) == "flat"
-
-
 @pytest.mark.parametrize("last, end", [(80, "moved"), (100, "no-effect"), (150, "worse")])
 def test_check_days(tmp_path, capsys, last, end):
     path, out = tmp_path / "fixes.jsonl", tmp_path / "out.json"
@@ -259,3 +239,22 @@ def test_undated_snapshot_fills_one_check_day(tmp_path):
         assert ledger.main(["check", *args, "--snapshot", str(tmp_path), "--out", str(tmp_path / "o.json")]) == 0
     fix = ledger.read_fixes(path)["a"]
     assert (fix["measured"], fix["state"]) == (["2020-01-15"], "merged")
+
+
+def test_corrected_live_date_starts_again(tmp_path):
+    path, args = tmp_path / "fixes.jsonl", ["--ledger", str(tmp_path / "fixes.jsonl")]
+    ledger.main(["add", *args, "--id", "a", "--kind", "seo", "--pr", "x", "--metric", "gsc.clicks",
+                 "--target", "up", "--baseline", "100", "--check-days", "28,56"])
+
+    def check(day):
+        (tmp_path / day).mkdir()
+        (tmp_path / day / "gsc.json").write_text('{"summary": {"clicks": 200}}')
+        ledger.main(["check", *args, "--snapshot", str(tmp_path / day), "--out", str(tmp_path / "o.json")])
+        fix = ledger.read_fixes(path)["a"]
+        return fix["measured"], fix["state"]
+
+    ledger.main(["live", *args, "--id", "a", "--date", "2026-12-29"])
+    assert check("2027-01-26") == (["2027-01-26"], "merged")
+    ledger.main(["live", *args, "--id", "a", "--date", "2026-12-01"])  # it was live 28 days earlier
+    assert check("2027-02-01") == (["2026-12-29"], "merged")
+    assert check("2027-02-08") == (["2026-12-29", "2027-01-26"], "moved")

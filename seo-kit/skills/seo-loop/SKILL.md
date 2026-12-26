@@ -77,8 +77,8 @@ report it, but take no action on it. If the business keeps `$T/CHANGES.md`,
 write the date, value and verdict in that change's result.
 Compare with the proposal baseline. A change must exceed the noise floor
 to count as `moved` (target direction) or `worse` (wrong direction).
-Use zero for crawl counts, 10% of baseline for Search Console (at least one
-place for positions) and 0.05 absolute for AI rates. Use the lab thresholds above for speed.
+Use zero for crawl counts, 10% of baseline for Search Console and 0.05
+absolute for AI rates. Use the lab thresholds above for speed.
 A merge can precede deployment.
 Flag uncertain deployments or changed measurement settings.
 
