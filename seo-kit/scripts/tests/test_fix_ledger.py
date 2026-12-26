@@ -226,12 +226,7 @@ def test_check_days(tmp_path, capsys, last, end):
     assert check("2027-03-01", last) == [("2027-02-19", end, True)]
     assert check("2027-03-08", 50) == []
     assert ledger.read_fixes(path)["a"]["state"] == end
-    before = path.read_text()
-    assert ledger.main(["live", *args, "--id", "a", "--date", "2026-12-25"]) == 0
-    assert path.read_text() == before  # the same live date again changes nothing
-    assert ledger.main(["live", *args, "--id", "a", "--date", "2027-02-20"]) == 0
-    assert ledger.read_fixes(path)["a"]["state"] == "merged"  # it went live later: check again
-    assert check("2027-03-01", 50) == []
+    assert ledger.main(["live", *args, "--id", "a"]) == 1  # closed is closed
 
 
 def test_undated_snapshot_fills_one_check_day(tmp_path):
@@ -260,10 +255,22 @@ def test_corrected_live_date_starts_again(tmp_path):
 
     ledger.main(["live", *args, "--id", "a", "--date", "2026-12-29"])
     assert check("2027-01-26") == (["2027-01-26"], "merged")
+    ledger.main(["live", *args, "--id", "a", "--date", "2026-12-29"])  # the same date again: no effect
+    assert ledger.read_fixes(path)["a"]["measured"] == ["2027-01-26"]
     ledger.main(["live", *args, "--id", "a", "--date", "2026-12-01"])  # it was live 28 days earlier
     assert check("2027-02-01") == (["2026-12-29"], "merged")
     assert check("2027-02-08") == (["2026-12-29", "2027-01-26"], "moved")
-    # Corrected on the day of a check: the old result isn't repeated.
-    ledger.main(["live", *args, "--id", "a", "--date", "2027-02-01"])
-    ledger.main(["check", *args, "--snapshot", str(tmp_path / "2027-02-08"), "--out", str(tmp_path / "o.json")])
-    assert json.loads((tmp_path / "o.json").read_text()) == []
+
+
+def test_live_date_leaves_weekly_checks_alone(tmp_path):
+    path, args = tmp_path / "fixes.jsonl", ["--ledger", str(tmp_path / "fixes.jsonl")]
+    ledger.main(["add", *args, "--id", "a", "--kind", "seo", "--pr", "x", "--metric", "gsc.clicks",
+                 "--target", "up", "--baseline", "100"])
+    ledger.main(["merged", *args, "--id", "a", "--date", "2026-12-01"])
+    for day in ("2026-12-07", "2026-12-14", "2026-12-21"):
+        (tmp_path / day).mkdir()
+        (tmp_path / day / "gsc.json").write_text('{"summary": {"clicks": 100}}')
+        ledger.main(["check", *args, "--snapshot", str(tmp_path / day), "--out", str(tmp_path / "o.json")])
+        if day == "2026-12-14":
+            assert ledger.main(["live", *args, "--id", "a", "--date", "2026-12-02"]) == 0
+    assert ledger.read_fixes(path)["a"]["state"] == "no-effect"
