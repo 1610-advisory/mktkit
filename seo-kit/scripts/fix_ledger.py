@@ -164,8 +164,10 @@ def read_fixes(ledger):
             fix = fixes[row["id"]]
             if event in ("merged", "live"):
                 fix["state"] = "merged"
-                if row.get("date"):  # a new start date starts the check days again
-                    fix.update(start=row["date"], measured=[])
+                if row.get("date", fix.get("start")) != fix.get("start"):
+                    # Another start date: earlier checks count for nothing.
+                    fix.update(start=row["date"], measured=[], flats=0)
+                    fix.pop("last", None)
             elif event == "checked":
                 result = row["verdict"]
                 fix["flats"] = fix["flats"] + 1 if result == "flat" else 0
@@ -286,9 +288,11 @@ def main(argv=None):
             append(args.ledger, dict(row, event="proposed", date=date.today().isoformat()))
         elif args.command in ("merged", "live"):
             fix = fixes.get(args.id)
-            states = ("open",) if args.command == "merged" else ("open", "merged")
-            if fix not in selected or fix["state"] not in states:
+            # A live date can come late, even after a check closed the fix.
+            if fix not in selected or (args.command == "merged" and fix["state"] != "open"):
                 raise ValueError("Expected an open fix of this kind")
+            if fix.get("start") == str(args.date) and args.command == "live":
+                return 0
             append(args.ledger, dict(id=args.id, kind=fix["kind"], event=args.command, date=str(args.date)))
         elif args.command == "check":
             if args.out.resolve() == args.ledger.resolve():
