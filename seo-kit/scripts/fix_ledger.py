@@ -4,13 +4,14 @@
 # ///
 """
 Track site PRs in tracking/seo/fixes.jsonl. No network or credentials.
-Use add, merged, check and summary. Each event has an id, kind and date.
+Use add, merged, live, check and summary. Each event has an id, kind and date.
 Flat and no-data keep a merged fix active. Other verdicts end the check.
 
-A proposed row with check_dates (["2027-01-08", ...]) is measured only once
-per date, by the first check on or after it, and stays active until the last
-date has a value. Rankings need weeks, so early checks don't close it. Rows
-can carry more fields (live_at, pages, before, why, expected, commit, undo).
+A proposed row with check_days ([14, 28, 56]) is measured once per day count
+after the fix went live (or merged, if no live date is known), by the first
+check on or after it. One check measures the oldest day still open, so a
+missed week is late, not lost. The fix stays active until the last one has a
+value. Rows can carry more fields (pages, before, why, expected, undo).
 
 Metric key                         Snapshot field
 crawl.issues.<code>                crawl.json issues[].code, filter url by --page
@@ -36,7 +37,7 @@ import json
 import math
 import re
 import sys
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from statistics import median
@@ -45,7 +46,7 @@ from urllib.parse import urlsplit
 from seo_diff import load_snapshot
 from site_crawl import SEVERITY
 
-NOISE = {"crawl": 0, "lcp_ms": 1000, "performance": 5, "gsc": 0.10, "position": 1, "ai": 0.05}
+NOISE = {"crawl": 0, "lcp_ms": 1000, "performance": 5, "gsc": 0.10, "ai": 0.05}
 ACTIONS = {"moved": "keep", "worse": "propose revert", "no-effect": "propose revert or drop"}
 
 
@@ -59,8 +60,11 @@ def number(value):
     return type(value) in (float, int) and math.isfinite(value)
 
 
-def iso_dates(text):
-    return sorted(date.fromisoformat(day.strip()).isoformat() for day in text.split(","))
+def day_counts(text):
+    days = sorted({int(day) for day in text.split(",")})
+    if days[0] < 1:
+        raise ValueError("Use day counts of 1 or more")
+    return days
 
 
 def valid_metric(key):
@@ -145,9 +149,11 @@ def verdict(fix, value):
     key = fix["metric"]
     source = key.split(".")[0]
     field = key.rsplit(".", 1)[1]
-    floor = NOISE[field if source == "lighthouse" or field == "position" else source]
+    floor = NOISE[field if source == "lighthouse" else source]
     baseline = Decimal(str(fix["baseline"]))
-    noise = Decimal(str(floor)) * (abs(baseline) if source == "gsc" and field != "position" else 1)
+    noise = Decimal(str(floor)) * (abs(baseline) if source == "gsc" else 1)
+    if source == "gsc" and field == "position":
+        noise = max(noise, Decimal(1))  # one place, so 1.0 to 1.2 isn't a fall
     delta = Decimal(str(value)) - baseline
     if abs(delta) <= noise:
         return "no-effect" if fix.get("flats", 0) >= 2 else "flat"
@@ -168,13 +174,14 @@ def read_fixes(ledger):
             fix = fixes[row["id"]]
             if event in ("merged", "live"):
                 fix["state"] = "merged"
+                fix["start"] = row.get("date", fix.get("start"))
             elif event == "checked":
                 result = row["verdict"]
                 fix["flats"] = fix["flats"] + 1 if result == "flat" else 0
                 fix["last"] = row
                 if row.get("check_date") and result != "no-data":
                     fix.setdefault("measured", []).append(row["check_date"])
-                if result in ACTIONS and row.get("check_date", "") == max(fix.get("check_dates", [""])):
+                if result in ACTIONS and row.get("final", True):
                     fix["state"] = result
             else:
                 raise ValueError(f"Unknown event: {event}")
@@ -194,11 +201,9 @@ def table(headers, rows):
     return "\n".join([line(headers), line(["---"] * len(headers)), *map(line, rows)]) + "\n"
 
 
-def due_date(fix, today):
-    """The latest check date that has come and has no value yet."""
-    waiting = [d for d in fix["check_dates"] if d <= today]
-    done = fix.get("measured", [])
-    return waiting[-1] if waiting and waiting[-1] not in done else None
+def check_dates(fix):
+    start = date.fromisoformat(fix["start"])
+    return [(start + timedelta(days=n)).isoformat() for n in sorted(fix["check_days"])]
 
 
 def check(args, fixes):
@@ -215,8 +220,10 @@ def check(args, fixes):
         if fix["state"] != "merged":
             continue
         due = None
-        if fix.get("check_dates"):
-            due = due_date(fix, args.snapshot.name if dated else date.today().isoformat())
+        if fix.get("check_days"):
+            today = args.snapshot.name if dated else date.today().isoformat()
+            dates = check_dates(fix)
+            due = next((d for d in dates if d <= today and d not in fix.get("measured", [])), None)
             if not due:
                 continue
         value = metric_value(snapshot, fix["metric"], fix.get("page"))
@@ -227,13 +234,14 @@ def check(args, fixes):
         row.update(event="checked", date=date.today().isoformat(), snapshot=str(args.snapshot),
                    value=value, verdict=verdict(fix, value))
         if due:
-            row["check_date"] = due
+            row.update(check_date=due, final=due == dates[-1])
             if row["verdict"] in ("flat", "no-effect"):
-                row["verdict"] = "no-effect" if due == max(fix["check_dates"]) else "flat"
+                row["verdict"] = "no-effect" if row["final"] else "flat"
         append(args.ledger, row)
         rows.append(row)
     fields = ("id", "metric", "baseline", "value", "verdict")
-    report = table(fields, [[r[k] for k in fields] for r in rows])
+    report = table(fields, [[r[k] + (" (early)" if k == "verdict" and not r.get("final", True) else "")
+                             if isinstance(r[k], str) else r[k] for k in fields] for r in rows])
     args.out.parent.mkdir(parents=True, exist_ok=True)
     output = json.dumps(rows, indent=2) + "\n" if args.out.suffix == ".json" else report
     args.out.write_text(output, encoding="utf-8")
@@ -243,11 +251,11 @@ def check(args, fixes):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Record and check site fixes.")
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("add", "merged", "check", "summary"):
+    for command in ("add", "merged", "live", "check", "summary"):
         sub = commands.add_parser(command)
         sub.add_argument("--ledger", required=True, type=Path)
         sub.add_argument("--kind", choices=("seo", "aeo"), required=command == "add")
-        if command in ("add", "merged"):
+        if command in ("add", "merged", "live"):
             sub.add_argument("--id", required=True)
         if command == "add":
             sub.add_argument("--pr", required=True)
@@ -257,9 +265,9 @@ def main(argv=None):
             sub.add_argument("--page")
             sub.add_argument("--snapshot")
             sub.add_argument("--note")
-            sub.add_argument("--check-dates", type=iso_dates, metavar="DATE,DATE",
-                             help="measure only on these dates")
-        if command == "merged":
+            sub.add_argument("--check-days", type=day_counts, metavar="14,28,56",
+                             help="measure only this many days after it goes live")
+        if command in ("merged", "live"):
             sub.add_argument("--date", type=date.fromisoformat, default=date.today())
         if command == "check":
             sub.add_argument("--snapshot", required=True, type=Path)
@@ -282,11 +290,12 @@ def main(argv=None):
             row = {k: v for k, v in vars(args).items()
                    if k not in ("ledger", "command") and v is not None}
             append(args.ledger, dict(row, event="proposed", date=date.today().isoformat()))
-        elif args.command == "merged":
+        elif args.command in ("merged", "live"):
             fix = fixes.get(args.id)
-            if fix not in selected or fix["state"] != "open":
+            states = ("open",) if args.command == "merged" else ("open", "merged")
+            if fix not in selected or fix["state"] not in states:
                 raise ValueError("Expected an open fix of this kind")
-            append(args.ledger, dict(id=args.id, kind=fix["kind"], event="merged", date=str(args.date)))
+            append(args.ledger, dict(id=args.id, kind=fix["kind"], event=args.command, date=str(args.date)))
         elif args.command == "check":
             if args.out.resolve() == args.ledger.resolve():
                 raise ValueError("Output must differ from ledger")

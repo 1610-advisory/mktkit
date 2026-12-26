@@ -205,17 +205,19 @@ def test_page_clicks_and_position():
     assert ledger.metric_value(data, "gsc.page./offer.position") == 15
     assert ledger.metric_value(data, "gsc.page./none.position") is None
     fix = {"metric": "gsc.page./offer.position", "baseline": 15, "target": "down"}
-    assert [ledger.verdict(fix, v) for v in (14.5, 12, 18)] == ["flat", "moved", "worse"]
+    assert [ledger.verdict(fix, v) for v in (13.6, 13, 18)] == ["flat", "moved", "worse"]
+    assert ledger.verdict(dict(fix, baseline=1), 1.9) == "flat"
 
 
-@pytest.mark.parametrize("last, end", [(80, "moved"), (100, "no-effect")])
-def test_check_dates(tmp_path, capsys, last, end):
+@pytest.mark.parametrize("last, end", [(80, "moved"), (100, "no-effect"), (150, "worse")])
+def test_check_days(tmp_path, capsys, last, end):
     path, out = tmp_path / "fixes.jsonl", tmp_path / "out.json"
     args = ["--ledger", str(path)]
     assert ledger.main(["add", *args, "--id", "a", "--kind", "seo", "--pr", "x", "--metric",
                         "gsc.clicks", "--target", "down", "--baseline", "100",
-                        "--check-dates", "2027-01-08,2027-01-22,2027-02-19"]) == 0
-    assert ledger.main(["merged", *args, "--id", "a", "--date", "2026-12-25"]) == 0
+                        "--check-days", "14,28,56"]) == 0
+    assert ledger.main(["merged", *args, "--id", "a", "--date", "2026-12-20"]) == 0
+    assert ledger.main(["live", *args, "--id", "a", "--date", "2026-12-25"]) == 0
 
     def check(day, clicks):
         snapshot = tmp_path / day
@@ -223,13 +225,16 @@ def test_check_dates(tmp_path, capsys, last, end):
         body = {} if clicks is None else {"summary": {"clicks": clicks}}
         (snapshot / "gsc.json").write_text(json.dumps(body))
         assert ledger.main(["check", *args, "--snapshot", str(snapshot), "--out", str(out)]) == 0
-        return [(row["check_date"], row["verdict"]) for row in json.loads(out.read_text())]
+        return [(row["check_date"], row["verdict"], row["final"]) for row in json.loads(out.read_text())]
 
-    assert check("2027-01-04", 50) == []
-    assert check("2027-01-11", None) == [("2027-01-08", "no-data")]
-    assert check("2027-01-18", 50) == [("2027-01-08", "moved")]
+    assert check("2027-01-07", 50) == []  # 14 days after the merge, not after it went live
+    assert check("2027-01-11", None) == [("2027-01-08", "no-data", False)]
+    assert check("2027-01-18", 50) == [("2027-01-08", "moved", False)]
+    assert "moved (early)" in capsys.readouterr().out
     assert check("2027-01-19", 50) == []
-    # The +28 run was missed: the next run measures the latest date that is due.
-    assert check("2027-02-22", last) == [("2027-02-19", end)]
-    assert check("2027-03-01", 50) == []
+    # No run came between +28 and +56: both are still measured, oldest first.
+    assert check("2027-02-22", 100) == [("2027-01-22", "flat", False)]
+    assert check("2027-03-01", last) == [("2027-02-19", end, True)]
+    assert check("2027-03-08", 50) == []
     assert ledger.read_fixes(path)["a"]["state"] == end
+    assert ledger.main(["live", *args, "--id", "a"]) == 1
