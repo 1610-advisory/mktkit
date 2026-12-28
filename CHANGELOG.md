@@ -2,6 +2,9 @@
 
 Plain-language history of the 1610 Marketing Toolkit. Newest first.
 
+## 2026-12-28
+- Carousel slides and film boards: numbers in serif type now have an even height by default, so a figure such as $250K is easy to read.
+
 ## 2026-12-25
 - seo-kit: a website fix can now be checked on set days after it goes live (for search results: 2, 4 and 8 weeks). The weekly check measures it on those days and keeps it open until the last one, because search results need weeks to move.
 - Reel bench report: wide tables now scroll inside their own box and the contact sheet fits the screen, so the page no longer scrolls sideways.
