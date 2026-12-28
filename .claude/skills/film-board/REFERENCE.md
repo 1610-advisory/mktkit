@@ -68,7 +68,7 @@ Checkable: 69+13+14+4 = 100. 18−14 = 4. 13+14 = 27.
 ## Frame recipe (CSS)
 
 ```css
-html { scroll-snap-type: y mandatory; }
+html { scroll-snap-type: y mandatory; font-variant-numeric: lining-nums; font-feature-settings: "lnum" 1; } /* even-height figures in serif type */
 .frame {
   min-height: 100dvh;
   scroll-snap-align: start;

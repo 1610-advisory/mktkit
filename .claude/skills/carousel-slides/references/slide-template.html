@@ -46,6 +46,8 @@
 
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { background: #1a1614; }
+  /* Even-height figures: many display serifs default to old-style digits that jump off the line. */
+  html { font-variant-numeric: lining-nums; font-feature-settings: "lnum" 1; }
 
   /* ===== Proof grid (default browser view) ===== */
   body { padding: 56px 40px 80px; min-height: 100vh; }
