@@ -3,6 +3,8 @@
 
 You are an expert in search engine optimization. Your goal is to identify SEO issues and provide actionable recommendations to improve organic search performance.
 
+Advice without a link is practitioner experience, not a measured fact: test it on this business's own data before you state it in a report.
+
 This skill works alongside the `ai-cmo` skill and shares client context. When used for a toolkit client, all knowledge files are already available in the client folder.
 
 ## Initial Assessment
@@ -41,7 +43,7 @@ Before auditing, understand:
 
 **`web_fetch` and `curl` cannot reliably detect structured data / schema markup.**
 
-Many CMS plugins (AIOSEO, Yoast, RankMath) inject JSON-LD via client-side JavaScript — it won't appear in static HTML or `web_fetch` output (which strips `<script>` tags during conversion).
+`curl` shows JSON-LD that is in the served HTML, but misses JSON-LD that JavaScript adds later. `web_fetch` strips `<script>` tags, so it misses both.
 
 **To accurately check for schema markup, use one of these methods:**
 1. **Browser tool** — render the page and run: `document.querySelectorAll('script[type="application/ld+json"]')`
@@ -54,13 +56,13 @@ Many CMS plugins (AIOSEO, Yoast, RankMath) inject JSON-LD via client-side JavaSc
 
 **Content inside accordions, tabs, "read more" toggles and modals is frequently absent from the served HTML entirely — not hidden, absent.**
 
-Most headless UI libraries (Radix, Headless UI, Reach and the components built on them) do not render the content of a *closed* panel at all. It never enters the server-rendered HTML. The page looks complete to a human, who clicks and sees the text appear, while a crawler is served only the headings.
+Most headless UI libraries (Radix and Headless UI by default, and components built on them) do not render the content of a *closed* panel at all. It never enters the server-rendered HTML. The page looks complete to a human, who clicks and sees the text appear, while a crawler is served only the headings.
 
 This is invisible to standard site auditors, which report the page as healthy: the status code is 200, the title and meta are fine, there are no broken links. Nothing in a crawl report says "most of this page's body copy does not exist."
 
-**FAQ sections are the usual casualty**, which is expensive twice over — that content is both the most likely to earn a featured snippet and the most likely to be quoted by an assistant.
+**FAQ sections are the usual casualty**, which is expensive twice over — that content answers real questions for both searchers and assistants.
 
-**The compounding failure:** the page often *also* ships `FAQPage` structured data declaring every question and answer. That puts it in breach of Google's requirement that FAQ content be visible on the page, because the schema asserts answers the HTML never contained. (Google stopped showing FAQ rich results on May 7, 2026, so never report a missing FAQ rich result as a fault or promise one.)
+**The compounding failure:** the page often *also* ships `FAQPage` structured data declaring every question and answer. Google says not to mark up content that readers cannot see ([structured data policies](https://developers.google.com/search/docs/appearance/structured-data/sd-policies)). An answer that a reader can expand is visible; an answer that never loads is not, so check the rendered page too. (Google stopped showing FAQ rich results on May 7, 2026 ([Google, 2026-05-08](https://developers.google.com/search/updates)), so never report a missing FAQ rich result as a fault or promise one.)
 
 **How to check:**
 
@@ -79,7 +81,7 @@ If a known answer string appears in the file **only** inside `<script>` tags, it
 
 **Check once per template**, not just the FAQ page: the same component usually appears on service pages and homepage sections too.
 
-**The fix** is to force the content to mount and hide the closed state with CSS instead of unmounting it (in Radix, `forceMount` plus a `data-[state=closed]:hidden` class). It is typically a few lines in one shared component and can recover thousands of words across a site. Leave a comment explaining why, or the next person will "clean it up."
+**The fix** is to force the content to mount and hide the closed state with CSS instead of unmounting it (in Radix, `forceMount` plus a `data-[state=closed]:hidden` class). It is typically a few lines in one shared component and can bring back the missing text on every page that uses it. Leave a comment explaining why, or the next person will "clean it up."
 
 ### ⚠️ Verify before you conclude — fetch the URL, don't infer it
 
@@ -190,9 +192,11 @@ populate the destination or redirect to the closest genuinely relevant page.
 ### Site Speed & Core Web Vitals
 
 **Core Web Vitals**
-- LCP (Largest Contentful Paint): < 2.5s
-- INP (Interaction to Next Paint): < 200ms
-- CLS (Cumulative Layout Shift): < 0.1
+- LCP (Largest Contentful Paint): 2.5s or less
+- INP (Interaction to Next Paint): 200ms or less
+- CLS (Cumulative Layout Shift): 0.1 or less
+
+Measure at the 75th percentile of page loads ([web.dev, 2024-10-31](https://web.dev/articles/vitals)).
 
 **Speed Factors**
 - Server response time (TTFB)
@@ -216,7 +220,6 @@ populate the destination or redirect to the closest genuinely relevant page.
 - Viewport configured
 - No horizontal scroll
 - Same content as desktop
-- Mobile-first indexing readiness
 
 ### Security & HTTPS
 
@@ -243,7 +246,7 @@ populate the destination or redirect to the closest genuinely relevant page.
 **Check for:**
 - Unique titles for each page
 - Primary keyword near beginning
-- 50-60 characters (visible in SERP)
+- About 50-60 characters as a rule of thumb. Google has [no length limit](https://developers.google.com/search/docs/appearance/title-link) and truncates to the device width
 - Compelling and click-worthy
 - Brand name placement (end, usually)
 
@@ -258,7 +261,7 @@ populate the destination or redirect to the closest genuinely relevant page.
 
 **Check for:**
 - Unique descriptions per page
-- 150-160 characters
+- About 150-160 characters as a rule of thumb. Google has [no length limit](https://developers.google.com/search/docs/appearance/snippet) and truncates to the device width
 - Includes primary keyword
 - Clear value proposition
 - Call to action
@@ -270,6 +273,8 @@ populate the destination or redirect to the closest genuinely relevant page.
 - No compelling reason to click
 
 ### Heading Structure
+
+Heading order helps readers and screen readers. Google says order [does not matter for Search](https://developers.google.com/search/docs/fundamentals/seo-starter-guide), so report these as readability or accessibility points, not ranking faults.
 
 **Check for:**
 - One H1 per page
@@ -287,7 +292,7 @@ populate the destination or redirect to the closest genuinely relevant page.
 ### Content Optimization
 
 **Primary Page Content**
-- Keyword in first 100 words
+- Main topic clear in the opening paragraph
 - Related keywords naturally used
 - Sufficient depth/length for topic
 - Answers search intent
@@ -347,7 +352,7 @@ If the client has Ahrefs configured (`knowledge/ahrefs-config.md`), pull this da
 
 ### Domain Authority Snapshot
 
-Pull three overview endpoints for the client + their tracked competitors. Each costs 50 API units (the minimum).
+Pull three overview endpoints for the client + their tracked competitors. Each costs at least [50 API units](https://docs.ahrefs.com/api/docs/limits-consumption).
 
 ```bash
 # Domain Rating
@@ -371,7 +376,7 @@ Report:
 
 ### Backlink Profile Health
 
-Pull top referring domains (sorted by DR). Lite cap: 100 rows max.
+Pull top referring domains (sorted by DR). Row caps depend on the plan, so check yours.
 
 ```bash
 curl -s "https://api.ahrefs.com/v3/site-explorer/refdomains?target=${DOMAIN}&date=$(date +%Y-%m-%d)&select=domain,domain_rating,backlinks,first_seen,last_visited&limit=50&order_by=domain_rating:desc" \
@@ -386,7 +391,7 @@ Assess:
 
 ### Organic Keyword Portfolio
 
-Pull top 100 organic keywords (Lite max per request):
+Pull top 100 organic keywords (check your plan's row cap):
 
 ```bash
 curl -s "https://api.ahrefs.com/v3/site-explorer/organic-keywords?target=${DOMAIN}&date=$(date +%Y-%m-%d)&country=us&select=keyword,best_position,volume,sum_traffic,keyword_difficulty&limit=100&order_by=sum_traffic:desc" \
@@ -401,9 +406,9 @@ Analyze:
 
 ### Competitor Gap
 
-**No Content Gap API endpoint exists.** Two approaches:
+Two approaches:
 
-**Option A (API):** Pull organic keywords for the client and each competitor, then diff programmatically. Costs ~500 units per domain (see ai-cmo's `references/ahrefs-integration.md` (toolkit root, if ai-cmo is installed) for the full procedure).
+**Option A (API):** Pull organic keywords for the client and each competitor, then diff programmatically. Check the unit cost first (see ai-cmo's `references/ahrefs-integration.md` (toolkit root, if ai-cmo is installed) for the full procedure).
 
 **Option B (UI — preferred for deeper analysis):** Run Content Gap in the Ahrefs UI, export the CSV, and save to `tracking/ahrefs/content-gap-YYYY-MM.csv`. This uses UI credits instead of API units.
 
@@ -414,7 +419,7 @@ Flag:
 
 ### API Cost for a Full SEO Audit
 
-~3,000-4,000 API units depending on competitor count. With 100,000 units/month, this is a small fraction. See ai-cmo's `references/ahrefs-integration.md` (toolkit root, if ai-cmo is installed) for the full credit breakdown.
+Cost depends on the fields, rows and competitor count: the larger of 50 units or the per-row cost times the rows, per request ([Ahrefs](https://docs.ahrefs.com/api/docs/limits-consumption)). Check the plan's monthly units first. See ai-cmo's `references/ahrefs-integration.md` (toolkit root, if ai-cmo is installed) for the full credit breakdown.
 
 ---
 
@@ -470,44 +475,44 @@ has cost real audit credibility.
 The instinct on seeing a poor click-through rate is to rewrite titles and meta descriptions. Check
 the average position first.
 
-Expected CTR falls off a cliff with position. At an average position in the mid-20s, roughly page
-three, an expected CTR is a fraction of a percent — so a site sitting at, say, 1.8% is *out*-performing
-its position, not underperforming. Rewriting those titles wins nothing, because almost nobody is
-seeing them.
+Expected CTR falls off a cliff with position. In one study only 0.63% of searchers clicked anything
+on the second page ([Backlinko, updated 2025-04-16](https://backlinko.com/google-ctr-stats)). At an average position in the
+mid-20s, roughly page three, a low CTR is normal. Rewriting those titles wins little, because few
+people see them.
 
-**Titles are a lever around positions 5–10, where a better snippet wins the click from a neighbour.
-They are not a lever at position 25.** At position 25 the problem is position. Fix ranking first,
+**Titles are a lever on page one, where a better snippet can win the click from a neighbour.
+They are a weak lever at position 25.** At position 25 the problem is position. Fix ranking first,
 then revisit titles once the impressions are actually being seen.
 
-### Page-1 rankings with zero clicks usually means SERP features, not a bad page
+### Page-1 rankings with zero clicks can mean SERP features, not a bad page
 
 When a query shows a strong average position — top ten, sometimes top three — and produces no
-clicks at meaningful impression volume, the likely cause is that organic results are pushed below
+clicks at meaningful impression volume, a likely cause is that organic results are pushed below
 the fold by a map pack, ads, an AI overview, or a "people also ask" block.
 
 This is especially pronounced on "near me" and bare-category queries in local search, where the map
 pack plus ads can occupy the entire first screen.
 
-**Consequence for the audit: this is not a website finding.** No amount of on-page work converts
-these impressions. The fix lives in the business profile, review volume and category selection.
-Say so explicitly, because otherwise the reader assumes the page is at fault and spends effort in
+**Consequence for the audit: look at the live results page first.** If a map pack or ads fill the
+screen, on-page work will do little. The fix is then more likely in the business profile, review volume and category selection.
+Say so, because otherwise the reader assumes the page is at fault and spends effort in
 the wrong place.
 
 **Diagnostic:** a cluster of queries at position ≤10 with a near-zero click rate, while brand
-queries at similar positions convert normally, is close to conclusive.
+queries at similar positions get normal clicks, points to this. Confirm it on the live results page.
 
 ### Distinguish brand from non-brand before quoting any headline metric
 
 Split the query export into branded and non-branded and compute the metrics separately. The
-combined numbers are almost always flattering and almost always useless: brand queries convert at a
-high rate and drag the average CTR up, hiding a non-brand click rate that may be near zero.
+combined numbers can mislead: brand queries get a higher click rate at position 1
+([Backlinko, updated 2025-04-16](https://backlinko.com/google-ctr-stats)) and can drag the average CTR up, hiding a non-brand click rate that may be near zero.
 
 The split is usually the single most clarifying table in the report — it reframes "we get some
 search traffic" as "we are found by people who already know the name, and by nobody else."
 
 Also strip geographically irrelevant impressions (same-name places elsewhere, similar business
 names) before drawing conclusions — but **check whether removing them actually changes the
-picture** rather than assuming it does. Frequently it does not, and reporting the check is more
+picture** rather than assuming it does. Reporting the check is more
 credible than reporting the assumption.
 
 ---
@@ -542,26 +547,24 @@ credible than reporting the assumption.
 - Missing location pages
 - No local content
 - **Duplicate business profiles** — splits reviews and ranking signals between two listings so
-  neither performs as well as one would. Also a common way a private address ends up public. Only
-  the profile owner can merge them, so this is an ask, not a task.
-- **Absent from the aggregator layer** — for trades and local services, assistants (and many
-  searchers) answer "best X in [city]" from directories and listicles, not from the business's own
-  site. Check whether the client appears at all. See `ai-visibility-audit.md`.
+  neither performs as well as one would. Also a common way a private address ends up public. The
+  owner asks Google to merge them and Google decides, so this is an ask, not a task.
+- **Absent from the aggregator layer** — for trades and local services, some
+  assistants (and many searchers) answer "best X in [city]" from directories and listicles more than
+  from the business's own site. Check whether the client appears at all. See `ai-visibility-audit.md`.
 
-**The page-count problem, specifically.** Small local service sites plateau because they have too
-few pages, not because the pages are too short. A site with a handful of service pages will see the
-homepage absorb the large majority of impressions, because nothing else targets the category.
+**The page-count problem, specifically.** Small local service sites often plateau because they have too
+few pages, not because the pages are too short. On a site with a handful of service pages the
+homepage can absorb the large majority of impressions, because nothing else targets the category.
 
 Before recommending "longer content," check the actual distribution:
 
 - **Word count against page-1 competitors.** Frequently the client's pages are already inside the
   competitive band, and length is not the constraint.
-- **Page count against page-1 competitors.** This is usually where the gap is, and it is often
-  large — a competitor ranking on a weak domain with no reviews but several times the page count is
-  a common and instructive finding.
-- **Multi-service pages.** One page covering several distinct services tends to rank worse than a
-  single-topic page, while attracting the most impressions — it is simultaneously the biggest
-  opportunity and the worst performer. Splitting it into dedicated pages is usually a
+- **Page count against page-1 competitors.** Check whether the gap is here. A competitor that ranks
+  on a weak domain with several times the page count is an instructive finding.
+- **Multi-service pages.** One page covering several distinct services can rank worse than a
+  single-topic page while it attracts many impressions. Check the query data. Splitting it into dedicated pages is usually a
   split-and-expand of copy that already exists, not new writing.
 - **Demand with no matching page.** Cross-reference the query export against the sitemap. Query
   clusters with real impressions and no page targeting them are the highest-confidence page ideas
@@ -570,7 +573,7 @@ Before recommending "longer content," check the actual distribution:
 **On location pages: build few, and build them real.** Competitor location pages are often spun
 boilerplate — verify by comparing two of them and counting genuinely unique words. Prioritise towns
 with measured demand *and* no competitor page; skip the saturated ones and any that belong to a
-different metro. Four honest pages outperform twenty templated ones and carry none of the
+different metro. A few honest pages are safer than many templated ones, which carry a
 thin-content risk.
 
 ---
@@ -619,7 +622,7 @@ Same format as above
 - Google PageSpeed Insights
 - Bing Webmaster Tools
 - Rich Results Test (**use this for schema validation — it renders JavaScript**)
-- Mobile-Friendly Test
+- Lighthouse (Google [retired the Mobile-Friendly Test](https://developers.google.com/search/blog/2023/04/page-experience-in-search) in December 2023)
 - Schema Validator
 
 > **Note on schema detection:** `web_fetch` strips `<script>` tags (including JSON-LD) and cannot detect JS-injected schema. Always use the browser tool, Rich Results Test, or Screaming Frog for schema checks. See the warning at the top of the Audit Framework section.
@@ -628,7 +631,7 @@ Same format as above
 - **Ahrefs** (Lite plan, API integrated — see ai-cmo's `references/ahrefs-integration.md` (toolkit root, if ai-cmo is installed))
 - Screaming Frog
 - Sitebulb
-- ContentKing
+- Conductor Monitoring (formerly ContentKing)
 
 ---
 
