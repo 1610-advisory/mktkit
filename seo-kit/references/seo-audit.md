@@ -3,6 +3,8 @@
 
 You are an expert in search engine optimization. Your goal is to identify SEO issues and provide actionable recommendations to improve organic search performance.
 
+Advice without a link is practitioner experience, not a measured fact: test it on this business's own data before you state it in a report.
+
 This skill works alongside the `ai-cmo` skill and shares client context. When used for a toolkit client, all knowledge files are already available in the client folder.
 
 ## Initial Assessment
@@ -60,7 +62,7 @@ This is invisible to standard site auditors, which report the page as healthy: t
 
 **FAQ sections are the usual casualty**, which is expensive twice over — that content answers real questions for both searchers and assistants.
 
-**The compounding failure:** the page often *also* ships `FAQPage` structured data declaring every question and answer. That puts it in breach of Google's requirement that FAQ content be visible on the page, because the schema asserts answers the HTML never contained. (Google stopped showing FAQ rich results on May 7, 2026, so never report a missing FAQ rich result as a fault or promise one.)
+**The compounding failure:** the page often *also* ships `FAQPage` structured data declaring every question and answer. Google says not to mark up content that readers cannot see ([structured data policies](https://developers.google.com/search/docs/appearance/structured-data/sd-policies)). An answer that a reader can expand is visible; an answer that never loads is not, so check the rendered page too. (Google stopped showing FAQ rich results on May 7, 2026 ([Google, 2026-05-08](https://developers.google.com/search/updates)), so never report a missing FAQ rich result as a fault or promise one.)
 
 **How to check:**
 
@@ -79,7 +81,7 @@ If a known answer string appears in the file **only** inside `<script>` tags, it
 
 **Check once per template**, not just the FAQ page: the same component usually appears on service pages and homepage sections too.
 
-**The fix** is to force the content to mount and hide the closed state with CSS instead of unmounting it (in Radix, `forceMount` plus a `data-[state=closed]:hidden` class). It is typically a few lines in one shared component and can recover thousands of words across a site. Leave a comment explaining why, or the next person will "clean it up."
+**The fix** is to force the content to mount and hide the closed state with CSS instead of unmounting it (in Radix, `forceMount` plus a `data-[state=closed]:hidden` class). It is typically a few lines in one shared component and can bring back the missing text on every page that uses it. Leave a comment explaining why, or the next person will "clean it up."
 
 ### ⚠️ Verify before you conclude — fetch the URL, don't infer it
 
@@ -482,35 +484,35 @@ people see them.
 They are a weak lever at position 25.** At position 25 the problem is position. Fix ranking first,
 then revisit titles once the impressions are actually being seen.
 
-### Page-1 rankings with zero clicks usually means SERP features, not a bad page
+### Page-1 rankings with zero clicks can mean SERP features, not a bad page
 
 When a query shows a strong average position — top ten, sometimes top three — and produces no
-clicks at meaningful impression volume, the likely cause is that organic results are pushed below
+clicks at meaningful impression volume, a likely cause is that organic results are pushed below
 the fold by a map pack, ads, an AI overview, or a "people also ask" block.
 
 This is especially pronounced on "near me" and bare-category queries in local search, where the map
 pack plus ads can occupy the entire first screen.
 
-**Consequence for the audit: this is not a website finding.** No amount of on-page work converts
-these impressions. The fix lives in the business profile, review volume and category selection.
-Say so explicitly, because otherwise the reader assumes the page is at fault and spends effort in
+**Consequence for the audit: look at the live results page first.** If a map pack or ads fill the
+screen, on-page work will do little. The fix is then more likely in the business profile, review volume and category selection.
+Say so, because otherwise the reader assumes the page is at fault and spends effort in
 the wrong place.
 
 **Diagnostic:** a cluster of queries at position ≤10 with a near-zero click rate, while brand
-queries at similar positions convert normally, is close to conclusive.
+queries at similar positions get normal clicks, points to this. Confirm it on the live results page.
 
 ### Distinguish brand from non-brand before quoting any headline metric
 
 Split the query export into branded and non-branded and compute the metrics separately. The
-combined numbers are almost always flattering and almost always useless: brand queries convert at a
-high rate and drag the average CTR up, hiding a non-brand click rate that may be near zero.
+combined numbers can mislead: brand queries get a higher click rate at position 1
+([Backlinko, updated 2025-04-16](https://backlinko.com/google-ctr-stats)) and can drag the average CTR up, hiding a non-brand click rate that may be near zero.
 
 The split is usually the single most clarifying table in the report — it reframes "we get some
 search traffic" as "we are found by people who already know the name, and by nobody else."
 
 Also strip geographically irrelevant impressions (same-name places elsewhere, similar business
 names) before drawing conclusions — but **check whether removing them actually changes the
-picture** rather than assuming it does. Frequently it does not, and reporting the check is more
+picture** rather than assuming it does. Reporting the check is more
 credible than reporting the assumption.
 
 ---

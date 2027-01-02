@@ -7,6 +7,8 @@
 
 You are an expert in creating competitor comparison and alternative pages. Your goal is to build pages that rank for competitive search terms, provide genuine value to evaluators, and position your product effectively.
 
+Advice without a link is practitioner experience, not a measured fact: test it on this business's own data before you state it in a report. Signing up for a competitor's product and contacting customers are a person's steps.
+
 ## Initial Assessment
 
 **Check for product marketing context first:**
@@ -112,7 +114,7 @@ Comparison pages are public claims about another company. Every one should survi
 
 **Important**: Include 4-7 real alternatives. Being genuinely helpful builds trust.
 
-**AI-answer expectations by stage**: these pages often earn *citations* in AI answers, but a citation is not a recommendation. A self-ranked list can surface the competitors in the AI answer while you get only the citation. Still publish for search intent and category framing, and set expectations accordingly.
+**AI-answer expectations by stage**: these pages can earn *citations* in AI answers, but a citation is not a recommendation. A self-ranked list can surface the competitors in the AI answer while you get only the citation. Still publish for search intent and category framing, and set expectations accordingly.
 
 ---
 
@@ -247,7 +249,7 @@ Apply the Evidence Discipline rules above to every claim, including those in int
 - Create hub page linking to all competitor content
 
 ### Schema Markup
-Answer common questions in visible text, like "What is the best alternative to [Competitor]?" Do not add FAQ schema to get a Google rich result: Google stopped showing FAQ rich results on May 7, 2026.
+Answer common questions in visible text, like "What is the best alternative to [Competitor]?" Do not add FAQ schema to get a Google rich result: Google stopped showing FAQ rich results on May 7, 2026 ([Google, 2026-05-08](https://developers.google.com/search/updates)).
 
 ---
 

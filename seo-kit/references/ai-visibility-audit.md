@@ -6,6 +6,12 @@ ChatGPT, Claude, Perplexity, Google AI Overviews, Gemini — rather than whether
 classic blue-link list. Run this alongside `seo-audit.md`, not instead of it. They overlap less
 than people expect: a site can be technically excellent for Google and invisible to assistants.
 
+Advice without a link is practitioner experience, not a
+measured fact: test it on this business's own data before
+you state it in a report.
+In a scheduled run the `aeo-loop` and `ai-visibility` rules on budget, access and third-party sites
+win over this file.
+
 **The framing question.** Not "does the site rank" but: *when a real person asks an assistant the
 question this business exists to answer, does this business come back?* Write that question down
 before you start, in the user's words, and run it. Everything below is in service of that one test.
@@ -15,8 +21,7 @@ before you start, in the user's words, and run it. Everything below is in servic
 ## Run the real query FIRST
 
 Before auditing anything, run the actual buying-intent question through a live search and see what
-comes back. This reorders the whole audit, and it regularly overturns the assumption that on-site
-work is the bottleneck.
+comes back. This can reorder the whole audit, because on-site work is not always the bottleneck.
 
 Do this for two or three phrasings — the "who should I hire" version, the "how much does X cost"
 version, and the comparison version.
@@ -35,7 +40,7 @@ that, and be explicit that on-site work will not fix it.
 
 ## Google AI Overviews and AI Mode
 
-From Google's AI optimization guide:
+From Google's AI optimization guide ([Google, updated 2026-12-02](https://developers.google.com/search/docs/fundamentals/ai-optimization-guide)):
 
 - A page must be indexed and eligible to show in Google Search with a snippet. The site must also be
   included in Search generative AI features in Search Console. Check both. Eligibility does not
@@ -91,7 +96,9 @@ populations of bot and blocking them has different consequences:
 - **User-triggered fetchers** retrieve a page because a user pasted or asked about it. Blocking
   these can break the case where someone hands the assistant the client's own URL.
 
-**Current names** (recheck the vendor docs, they change):
+**Current names** (checked 2027-01-02 in the [OpenAI](https://developers.openai.com/api/docs/bots),
+[Anthropic](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-prevent-crawling)
+and [Perplexity](https://docs.perplexity.ai/guides/bots) docs; recheck, they change):
 
 | Vendor | Search | User-triggered | Training |
 |---|---|---|---|
