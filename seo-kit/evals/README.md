@@ -41,6 +41,7 @@ uv run "$E" compare --base "$R/base.json" --head "$R/head.json"
   Missing or empty answers fail scoring. The tests use canned answers only.
 - Each required match earns one point. Each forbidden match costs two.
   Match any regex in a group once, ignoring case, with multiline anchors.
+  Use `(?-i:WORD)` where case matters.
   Each `top_k` ID in the first k numbered or bulleted lines earns one point.
   Use whole IDs, one per ranked line. Divide by possible points, floor at
   zero, average repeats per task, then average tasks for the total.
