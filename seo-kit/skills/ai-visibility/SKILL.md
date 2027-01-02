@@ -44,7 +44,9 @@ Three runs per question, because answers vary run to run. Keep the questions fix
 
 ## Say this in every report
 
-API answers with web search are a proxy. The consumer apps (ChatGPT, Google AI Overviews, Copilot) can answer differently. Bing Webmaster Tools has an AI Performance report for Copilot citations; read it by hand if the person has access.
+API answers with web search are a proxy. The consumer apps (ChatGPT, Google AI Overviews, Copilot) can answer differently. Bing Webmaster Tools has an AI Performance report for Copilot citations; read it by hand if the person has access. Search Console has a generative AI performance report for AI Overviews and AI Mode with impressions, clicks and average CTR; read it by hand too.
+
+Bing's AI Performance report also has preview views for intents, topics and citation share (your share of all citations for a grounding query). Treat them as directional, not as a ranking.
 
 ## What moves citations (evidence, short)
 
