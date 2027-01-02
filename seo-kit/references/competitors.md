@@ -247,7 +247,7 @@ Apply the Evidence Discipline rules above to every claim, including those in int
 - Create hub page linking to all competitor content
 
 ### Schema Markup
-Consider FAQ schema for common questions like "What is the best alternative to [Competitor]?"
+Answer common questions in visible text, like "What is the best alternative to [Competitor]?" Do not add FAQ schema to get a Google rich result: Google stopped showing FAQ rich results on May 7, 2026.
 
 ---
 

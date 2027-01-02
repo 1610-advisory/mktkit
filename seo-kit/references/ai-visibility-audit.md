@@ -32,6 +32,19 @@ that, and be explicit that on-site work will not fix it.
 
 ---
 
+## Google AI Overviews and AI Mode
+
+From Google's AI optimization guide:
+
+- A page must be indexed and eligible to show in Google Search with a snippet. The site must also be
+  included in Search generative AI features in Search Console. Check both. Eligibility does not
+  guarantee a citation.
+- No special schema, `llms.txt`, AI text file or Markdown copy is needed. Google Search ignores
+  `llms.txt`. Do not report its absence as a Google fault.
+- No need to split content into small chunks for AI. Do not seek inauthentic mentions.
+
+---
+
 ## The entity check
 
 Assistants recommend *entities*, not pages. An entity that does not resolve cleanly cannot be
@@ -76,6 +89,19 @@ populations of bot and blocking them has different consequences:
   little or no citation cost.
 - **User-triggered fetchers** retrieve a page because a user pasted or asked about it. Blocking
   these breaks the case where someone hands the assistant the client's own URL.
+
+**Current names** (recheck the vendor docs, they change):
+
+| Vendor | Search | User-triggered | Training |
+|---|---|---|---|
+| OpenAI | `OAI-SearchBot` | `ChatGPT-User` | `GPTBot` |
+| Anthropic | `Claude-SearchBot` | `Claude-User` | `ClaudeBot` |
+| Perplexity | `PerplexityBot` | `Perplexity-User` | none listed |
+
+A site opted out of `OAI-SearchBot` is not shown in ChatGPT search answers, though it can still
+appear as a navigational link. `robots.txt` may not apply to `ChatGPT-User`, and `Perplexity-User`
+generally ignores it, so a `robots.txt` block is not proof those fetches stop. Anthropic says its
+bots, including `Claude-User`, honor `robots.txt`.
 
 **Three failure modes worth checking for specifically:**
 

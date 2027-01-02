@@ -60,7 +60,7 @@ This is invisible to standard site auditors, which report the page as healthy: t
 
 **FAQ sections are the usual casualty**, which is expensive twice over — that content is both the most likely to earn a featured snippet and the most likely to be quoted by an assistant.
 
-**The compounding failure:** the page often *also* ships `FAQPage` structured data declaring every question and answer. That puts it in breach of Google's requirement that FAQ content be visible on the page, because the schema asserts answers the HTML never contained.
+**The compounding failure:** the page often *also* ships `FAQPage` structured data declaring every question and answer. That puts it in breach of Google's requirement that FAQ content be visible on the page, because the schema asserts answers the HTML never contained. (Google stopped showing FAQ rich results on May 7, 2026, so never report a missing FAQ rich result as a fault or promise one.)
 
 **How to check:**
 
