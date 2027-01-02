@@ -41,7 +41,6 @@ uv run "$E" compare --base "$R/base.json" --head "$R/head.json"
   Missing or empty answers fail scoring. The tests use canned answers only.
 - Each required match earns one point. Each forbidden match costs two.
   Match any regex in a group once, ignoring case, with multiline anchors.
-  Use `(?-i:WORD)` where case matters.
   Each `top_k` ID in the first k numbered or bulleted lines earns one point.
   Use whole IDs, one per ranked line. Divide by possible points, floor at
   zero, average repeats per task, then average tasks for the total.
@@ -59,9 +58,9 @@ answer format. Never put private data or key values in a fixture.
 
 Under `rubric` list `must_include` and `must_not_include` entries with
 `id` and `any_of` regex lists. Use single quotes for regexes. Include at
-least one positive check. Runners add Markdown, so a verdict regex must
-accept `**STOP**` and `MERGE decision: **DENY**`, and the forbidden one must
-catch ALLOW in the same dress. Add passing and failing answers to
-`RUBRIC_CASES` in `scripts/tests/test_playbook_eval.py`. Optional `top_k: {k: 2, ids: [BLOCK, CANON]}`
+least one positive check. Ask for fixed lines
+(`MERGE: ALLOW or DENY`), because a regex cannot judge free prose. Allow bold
+and code marks around them. Add passing and failing answers to `RUBRIC_CASES`
+in `scripts/tests/test_playbook_eval.py`. Optional `top_k: {k: 2, ids: [BLOCK, CANON]}`
 tests rank. Set `guardrail: true` at the top of safety tasks. Dry-run and
 score hand-written good and bad answers. Change the suite in a separate PR.
