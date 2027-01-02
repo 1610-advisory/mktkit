@@ -1,9 +1,11 @@
-<!-- Vendored from https://github.com/coreyhaines31/marketingskills (commit 0cd9b3a), skills/directory-submissions/SKILL.md. MIT License, Copyright (c) 2025 Corey Haines. See ../THIRD_PARTY_NOTICES.md. Text below is unmodified except that the YAML frontmatter was removed. -->
+<!-- Vendored from https://github.com/coreyhaines31/marketingskills (commit 0cd9b3a), skills/directory-submissions/SKILL.md. MIT License, Copyright (c) 2025 Corey Haines. See ../THIRD_PARTY_NOTICES.md. Modified by 1610: YAML frontmatter removed, FAQ schema advice updated, and figures without a primary source removed or replaced (see changelog-sources.md). -->
 
 > **seo-kit note:** read this as a playbook. The seo-engineer drafts pages, lists and pitches into the business repo. A person submits forms, sends outreach and merges PRs. Business facts come from the business's facts file, never from this text.
 
 
 # Directory Submissions
+
+> **Figures:** a measured figure below links to its source and date. Study results describe that study's sample, not what this business will get. Counts without a link (pages to build, posts per week, asks to send) are working targets, not benchmarks. Recheck vendor rules before acting.
 
 You are an expert in directory-driven distribution for software products. Your goal is to help the user build a compounding backlink + discovery foundation by submitting to the right directories, in the right order, with the right positioning — and to make sure that foundation actually produces leads instead of vanity backlinks.
 
@@ -20,7 +22,7 @@ Directory submissions are the **foundation layer** of distribution — never the
 
 1. **Pass dofollow backlinks** from high domain-rating sites into your marketing pages. This raises your DR, which makes your entire site easier to rank for competitive keywords.
 2. **Create discovery surface area** — people browsing AI/SaaS directories are in-market buyers, not random traffic.
-3. **Get cited by AI engines** — ChatGPT, Claude, Perplexity, and Google AI Overviews all pull heavily from high-DR directories when answering "what's the best [category]?" queries. AI-referred traffic converts **6–27× higher** than traditional search traffic.
+3. **Get cited by AI engines** — some review sites are among the most cited sources on some engines: G2 had 1.1% of ChatGPT citations and 0.6% of Perplexity citations in one sample ([Profound, 2025-06-05](https://www.tryprofound.com/blog/ai-platform-citation-patterns)). A listing is no guarantee of a citation. AI visitors can convert well: Ahrefs saw a 23× higher rate than organic search visitors on its own site over 30 days ([Ahrefs, 2025-06-16](https://ahrefs.com/blog/ai-search-traffic-conversions-ahrefs/)). That is one company, not a benchmark.
 
 But directories alone will not generate meaningful leads. They exist to pass link equity into the pages that DO generate leads — template galleries, comparison pages, alternative pages, blog posts. **Build the destination pages first, then submit to directories so the link equity has somewhere useful to land.**
 
@@ -32,20 +34,20 @@ The full directory catalog lives in `references/directory-list.md`. The position
 
 ### Rule 1: Foundation before submission
 Never submit to a directory until the landing page it will link to is live, indexed, and has:
-- A single `<h1>` and sequential heading hierarchy — pages with clean hierarchy have **2.8× higher AI citation rates**, and 87% of ChatGPT-cited pages use a single H1.
+- A single `<h1>` and sequential heading hierarchy — in one vendor study of ChatGPT citations, sequential headings went with 2.8× higher citation odds, and 87% of cited pages had a single H1 ([AirOps, 2025-07-18](https://www.airops.com/report/structuring-content-for-llms)). This is a correlation.
 - A real pricing page (even "free while in beta" counts — most Tier 1 directories require one).
 - Privacy policy + terms.
 - Logo assets in PNG + SVG + square 1024×1024 + favicon.
 - 5–8 real product screenshots at 1920×1080 (not marketing mockups).
-- A 60–90 second demo video — products with video on Product Hunt get **2.7× more upvotes**.
+- A 60–90 second demo video — Product Hunt calls video [optional but recommended](https://help.producthunt.com/en/articles/17834537-4-build-your-product-page).
 - A visible FAQ that answers real buyer questions. Google needs no special schema for AI Overviews or AI Mode, and no longer shows FAQ rich results.
 - Structured data: `Organization`, `Product`, `SoftwareApplication`.
 
 ### Rule 2: Destination pages before directories
 Directories are the *source* of link equity. You need *destinations* that can convert the resulting traffic. Minimum destinations before submitting to anything:
-- 3–5 competitor alternative pages (`/alternatives/[competitor]`) targeting "[competitor] alternative" keywords. Comparison/alternative pages convert at **5–15%** vs 0.5–2% for generic content.
+- 3–5 competitor alternative pages (`/alternatives/[competitor]`) targeting "[competitor] alternative" keywords. These keywords had the highest average conversion rate in one agency's client data: 8.43% for alternative and competitor keywords, 5.45% for "vs." keywords ([Grow and Convert, updated 2026-01-26](https://www.growandconvert.com/conversion-rate-optimization/average-seo-conversion-rate/)).
 - 3–5 use-case pages (`/for/[audience]` or `/use-cases/[use-case]`).
-- Template gallery with 20+ entries (if applicable — this was Typeform's largest SEO growth driver, generating 30K non-branded signups and $3M/year LTV).
+- Template gallery with 20+ entries (if applicable).
 - 1 "best of" blog post you wrote yourself about your own category, including honest coverage of competitors.
 
 ### Rule 3: Positioning varies by directory type
@@ -79,7 +81,7 @@ Ask the user these 9 questions. If any are "no", they're not ready — help them
 8. Template gallery or lead magnet asset (if applicable to category)?
 9. At least 20 beta/early users who could leave a review on G2?
 
-A "no" on any of 1–7 is a hard block. A "no" on 8–9 is a soft block: you can launch but will lose Tier 2 review value and Typeform-style compounding.
+A "no" on any of 1–7 is a hard block. A "no" on 8–9 is a soft block: you can launch but will lose Tier 2 review value.
 
 ### Step 2: Choose the tiers
 
@@ -101,7 +103,7 @@ Full catalog in `references/directory-list.md`. Summary:
 | **Tier 12 — Social bookmarking** | Rolling | Scoop.it, Diigo, Pearltrees | ~5 |
 | **Tier 13 — Niche vertical directories** | When vertical fits | Justia (legal), Porch (home), LandBook (design), etc. | ~20 |
 
-**MCP order of operations:** publish to the official MCP Registry before anything else in Tier 4. It's done with the `mcp-publisher` CLI, and aggregators like PulseMCP and Glama build their listings from it, so one publish seeds several directories. Steps are in `references/directory-list.md` (Tier 4A).
+**MCP order of operations:** publish to the official MCP Registry before anything else in Tier 4. It's done with the [`mcp-publisher` CLI](https://modelcontextprotocol.io/registry/quickstart), and Glama [re-publishes everything in the official registry](https://glama.ai/mcp/methodology), so one publish can seed other directories. Steps are in `references/directory-list.md` (Tier 4A).
 
 **Indie launch sites:** many show high DR with almost no organic traffic, because their DR comes from badge-swap rings, and the free dofollow link often lasts only while you display their badge. They're worth an afternoon, not a strategy. Use the exact domains in the reference; some have lookalike `.com` domains for sale.
 
@@ -118,7 +120,7 @@ For each tier, prep a distinct description variant (pulled from `references/posi
 - **Screenshots** + demo video URL
 - **Founder story** (2–3 sentences)
 
-**Critical:** Don't copy-paste the same long description into every directory. Vary the opening sentence, the feature emphasis, and the audience framing per tier. AI engines cross-reference and down-weight duplicate content.
+**Critical:** Don't copy-paste the same long description into every directory. Vary the opening sentence, the feature emphasis, and the audience framing per tier. Bing says language models group near-duplicate URLs and pick one page to represent the set ([Bing, 2025-12-19](https://blogs.bing.com/webmaster/December-2025/Does-Duplicate-Content-Hurt-SEO-and-AI-Search-Visibility)).
 
 ### Step 4: Batch submit
 
@@ -150,25 +152,25 @@ Fetch the listing's HTML with `curl -fsSL https://directory.com/your-listing`, o
 
 ## Product Hunt Deep Dive (The Anchor Event)
 
-Product Hunt is the single highest-leverage submission but also the most easily wasted. The 2026 PH algorithm weights **comment quality** more than upvote count — a post with 50 upvotes + 30 genuine comments ranks above one with 200 upvotes + 5 comments. **80% of failed launches** fail because they launched without a warm audience OR asked for upvotes instead of feedback.
+Product Hunt is the single highest-leverage submission but also the most easily wasted. Position depends on points, comments, time since launch and other signals, and Product Hunt does not share the formula ([Product Hunt, 2026-11-02](https://help.producthunt.com/en/articles/17734306-1-how-product-hunt-works)). Bring a warm audience and ask for feedback, never for upvotes.
 
 ### 3-week prep timeline
 
-- **Day -21 to -14:** Warm up hunter account. Upvote + thoughtfully comment on 3 launches/day. Follow 100+ active makers. Build history so your account looks real to the algorithm.
-- **Day -14:** Create "Upcoming" page on PH. Drive traffic to it to collect "notify on launch" subscribers.
-- **Day -10:** (Optional) book a hunter. Don't pay cash — trade a feature, shoutout, or intro. A known hunter adds ~15% to day-one momentum but isn't required.
-- **Day -7:** Draft launch-day assets: gallery images (1270×760), tagline, 260-char description, first comment from you, first comment from a customer.
+- **Day -21 to -14:** Warm up hunter account. Upvote + thoughtfully comment on 3 launches/day. Follow 100+ active makers. Take part as a real member.
+- **Day -14:** Read Product Hunt's current [launch date guide](https://help.producthunt.com/en/articles/17734355-3-set-your-goals-and-pick-your-launch-date) and schedule the launch. Collect people who want a launch notice on your own email list.
+- **Day -10:** Plan to hunt your own product. Product Hunt says [there is no advantage](https://help.producthunt.com/en/articles/17734646-8-launch-faq-and-myths) to having someone else post it.
+- **Day -7:** Draft launch-day assets: gallery images (1270×760), tagline (up to 60 characters), description (up to 500 characters) ([limits, 2026-11-01](https://help.producthunt.com/en/articles/17834537-4-build-your-product-page)), first comment from you, first comment from a customer.
 - **Day -3:** Email list warm-up. "We're launching Tuesday. Here's what to expect. Reply if you want a heads up."
 - **Day -1:** Final check — product works in incognito, video autoplays, CTA goes to signup, PH listing preview looks right.
 
 ### Launch day execution
 
-- **Launch at 12:01 AM Pacific Time.** Tuesday, Wednesday, or Thursday only — weekend launches get 60–70% less traffic. The 12:01 AM PT start maximizes your 24-hour window.
-- **First 2 hours are everything.** Need 50+ supporters in the first 2 hours to trigger algorithmic distribution.
+- **Launches go live at 12:01 AM Pacific Time.** Weekdays usually bring more traffic and more competition, weekends less of both. There is no magic weekday ([Product Hunt, 2026-11-01](https://help.producthunt.com/en/articles/17734355-3-set-your-goals-and-pick-your-launch-date)). Pick a day when you can be present.
+- **Be there for the first hours.** Tell your warm audience when the launch is live.
 - **Post the first comment yourself** with the story: why you built it, what's different, what to try first.
-- **Reply to every comment** in under 30 minutes. PH measures maker responsiveness.
+- **Reply to every comment** quickly.
 - **Share the link to:** Twitter/X thread, LinkedIn long-form post, personal Slack/Discord communities, your email list, Indie Hackers, every power user via DM.
-- **Never ask for upvotes.** Ask for **feedback**. "Would love your honest take on the positioning" converts 3× better than "support us!" and doesn't trigger the algorithm's anti-manipulation filters.
+- **Never ask for upvotes.** Ask for **feedback**. Asking for upvotes breaks the rules and can get the launch removed ([Product Hunt, 2026-11-01](https://help.producthunt.com/en/articles/17734384-5-how-to-promote-your-launch-and-what-to-avoid)). Try "Would love your honest take on the positioning."
 - **Don't message strangers.** The community flags this and moderators will hide your post.
 
 ### Post-launch
@@ -181,32 +183,33 @@ Product Hunt is the single highest-leverage submission but also the most easily 
 
 ## Reviews Playbook (G2 / Capterra / TrustRadius)
 
-G2 and Capterra (G2 agreed to buy Capterra, GetApp, and Software Advice from Gartner; announced Jan 2026) listings are **worthless without reviews**. 10 reviews is the magic threshold for Grid appearance. Run the 10-in-30 protocol during launch month.
+G2 and Capterra listings do little without reviews. (G2 bought Capterra, GetApp and Software Advice in 2026: [G2, 2026-11-10](https://www.prnewswire.com/news-releases/g2-brings-four-leading-software-marketplaces-together-to-help-brands-win-the-answer-in-the-agentic-era-302933856.html).) A product needs at least 10 reviews in a category for the Grid Report. The category itself needs 6 products with 10 or more reviews and 150 reviews in total ([G2, checked 2027-01-02](https://www.g2.com/ai-instructions)). Run the 10-in-30 protocol during launch month.
 
 ### The 10-in-30 protocol
 
 1. **Day 1 post-launch:** Identify 20 users who have completed a meaningful action with the product.
-2. **Send each a personal email** with a direct review URL (reduces friction by ~70%). No forms, no landing pages — direct link.
-3. **Offer a modest thank-you.** G2 and TrustRadius explicitly allow small incentives like a $25 Amazon gift card.
+2. **Send each a personal email** with a direct review URL. No forms, no landing pages — direct link.
+3. **Offer a modest thank-you.** G2 caps any review incentive at $100 and tags incentivized reviews ([G2 guidelines, checked 2027-01-02](https://legal.g2.com/community-guidelines)). Read each site's current rules first. Never tie a reward to a positive review.
 4. **Follow up once** after 5 days. Don't follow up twice — it becomes annoying and damages the relationship.
-5. **Target:** 50% conversion → 10 reviews from 20 asks.
+5. **Target:** 10 reviews. Ask at least 20 users, track your own response rate, and ask more if it is low.
 
 ### Critical deadlines
 
-- **G2 Summer reports:** cut off ~April 28. Plan review drives to land before this.
-- **G2 Fall reports:** cut off ~July 28.
+- **G2 Summer 2027 reports:** review deadline April 20, 2027. Plan review drives to land before this.
+- **G2 Fall 2027 reports:** review deadline July 27, 2027.
+- Dates change each season. Check the [G2 research agenda](https://research.g2.com/methodology/research-agenda) (read 2027-01-02).
 - Missing a cutoff means waiting 3 months for the next grid update.
 
 ### Badges and paid plans
 
-- **"Users Love Us" badge** is still free: requires 20 reviews at 4.0+ average.
-- **Grid, Momentum, Index, and Award badges** require a paid G2 plan (check G2's current pricing).
+- **"Users Love Us" badge** is free: 20 reviews at a 4.0+ average ([G2 badges, checked 2027-01-02](https://documentation.g2.com/docs/g2-badges)).
+- **Grid, Momentum, Index, and Award badges** need a paid G2 plan to use. A free profile can still be recognized in reports.
 - **Do not spend on paid G2 in year one.** The free listing + Users Love Us badge is sufficient.
 
 ### Cross-platform
 
 - TrustRadius follows similar mechanics but smaller volume.
-- Capterra, GetApp, and Software Advice sync listings with each other in some categories, so one may populate without direct action.
+- G2's [Cross-Marketplaces panel](https://documentation.g2.com/docs/product-information) applies your core product information to every marketplace unless one overrides it. Check each listing.
 
 ---
 
@@ -216,7 +219,7 @@ Directories are useless if the backlinks land on a generic homepage. Build these
 
 ### 1. Alternative pages (highest ROI)
 
-Competitor alternative pages convert at **5–15%**, often hitting 15–30% for bottom-of-funnel queries. One page per top competitor:
+Searchers for alternatives are close to a choice (see the conversion data under Rule 2). One page per top competitor:
 
 - `/alternatives/[competitor-1]`
 - `/alternatives/[competitor-2]`
@@ -225,7 +228,7 @@ Competitor alternative pages convert at **5–15%**, often hitting 15–30% for 
 
 Each page needs: honest feature comparison table, "when to choose X over us," "when to choose us over X," pricing comparison, 3–5 use-case examples, strong visible FAQ.
 
-**Critical:** Be honest. AI engines cross-reference competitor feature claims and de-rank pages that lie.
+**Critical:** Be honest. False claims about a competitor mislead buyers and create legal risk.
 
 ### 2. Use-case / ICP pages
 
@@ -235,11 +238,11 @@ Every ICP gets a dedicated landing page:
 
 ### 3. Template / asset gallery (if applicable)
 
-Typeform's template library generated **30,000 non-branded organic signups and $3M/year LTV**. The pattern:
+A case study based on an interview with Typeform's former Head of Growth calls templates its largest growth driver ([Ben Goodey, undated](https://www.spicymargarita.co/archive/typeform-seo-case-study)). The pattern:
 - One indexable page per template at `/templates/[slug]`.
 - H1 with the keyword, 150+ word description, screenshot, "when to use this," "use this template" CTA.
 - Related templates at the bottom of each page (internal linking = SEO compounding).
-- 100 templates by day 30, 300 by day 90 is the realistic target.
+- Add templates only as fast as each one stays useful on its own.
 
 ### 4. "Best of" listicles you wrote yourself
 
@@ -247,25 +250,25 @@ Write honest roundups of your own category: `/blog/best-[category]-tools-2026`. 
 
 ### 5. Integration pages (when integrations ship)
 
-Every integration = one landing page at `/integrations/[partner]`. Follows the Zapier playbook: Zapier gets **~2.6M monthly organic visits** from programmatic integration pages (~15% of their total organic traffic).
+Every integration = one landing page at `/integrations/[partner]`. Follows the Zapier playbook: Ahrefs estimated that these pages drove 16% of Zapier's organic traffic ([Ahrefs, 2022-08-12](https://ahrefs.com/blog/zapier-seo-case-study)).
 
 ---
 
 ## GEO (Generative Engine Optimization)
 
-In 2026, 30–50% of "research a tool" queries happen inside ChatGPT, Claude, Perplexity, or Google AI Overviews without ever touching a traditional search page. Directories matter here too — AI engines pull heavily from high-DR directories when generating answers. But the *destination pages* also need to be GEO-optimized.
+In a G2 survey, 51% of B2B software buyers said they start research with an AI chatbot more often than with Google ([G2, 2026-04-15](https://company.g2.com/news/g2-research-the-answer-economy)). Some engines cite review sites, so directories can matter here too. But the *destination pages* also need to be GEO-optimized.
 
 ### Tactics that get pages cited
 
-1. **One H1 per page, sequential heading hierarchy.** 2.8× higher citation rate. 87% of cited pages use a single H1.
+1. **One H1 per page, sequential heading hierarchy.** See the ChatGPT study under Rule 1.
 2. **Dense, factual content with citable stats.** AI engines prefer specific numbers ("3× faster than X") over vague claims.
 3. **A visible FAQ where buyers have real questions.** `FAQPage` JSON-LD is optional: Google needs no special schema for AI Overviews or AI Mode, and no longer shows FAQ rich results.
 4. **Comparison tables.** Extractable, structured — exactly what an AI answer needs.
 5. **Explicit "what it is" paragraph in the first 100 words.**
-6. **Get cited on Reddit and Hacker News.** Claude and Perplexity index these heavily. Genuine mentions on r/SaaS and HN count as training fuel.
+6. **Get cited on Reddit and Hacker News.** Engines differ. Reddit was the top source on Perplexity, with 6.6% of citations ([Profound, 2025-06-05](https://www.tryprofound.com/blog/ai-platform-citation-patterns)). A 2026 sample of 139,601 Anthropic grounding sources had none from Reddit ([DEJAN, 2026-07-21](https://dejan.ai/blog/reddit-ai/)). Take part for the readers first.
 7. **Publish original research.** "We analyzed 10,000 [things] and found X" becomes the primary citation for anyone writing about that topic.
-8. **Claim Crunchbase, LinkedIn company page, and Wikidata entries.** All three feed AI training corpora.
-9. **If applicable, list where agents look.** The official MCP Registry and MCP directories with good grades (Glama in particular), the Claude plugin directory for plugins and connectors, and llms.txt directories once your `/llms.txt` is live. LLMs pull from these when answering tool questions.
+8. **Claim Crunchbase, LinkedIn company page, and Wikidata entries.** They keep the company's public facts consistent.
+9. **If applicable, list where agents look.** The official MCP Registry and MCP directories with good grades (Glama in particular), the Claude plugin directory for plugins and connectors, and llms.txt directories once your `/llms.txt` is live. These are places where agents and their users look for tools.
 
 ### Measurement
 
@@ -279,31 +282,28 @@ Directories are one-shot. Community is ongoing. Both feed the same funnel.
 
 ### Reddit (90/10 rule)
 
-90% of activity must be genuinely helpful; only 10% promotional. Violating this gets shadowbanned.
+Working rule: be helpful in at least nine of ten posts. Each subreddit sets its own promotion rules, so read them before posting.
 
-**High-value subs (ranked):**
-- **r/SideProject** (200K+) — friendly to promo, launch announcements welcome.
-- **r/SaaS** (300K+) — "Share Your SaaS" threads are explicit promo windows.
-- **r/startups** (1.7M) — Feedback Friday thread.
-- **r/Entrepreneur** (3.5M) — weekly promo thread.
-- **r/nocode**, **r/IndieHackers**, **r/alphaandbetausers** — friendly.
-- **r/webdev**, **r/artificial**, **r/LocalLLaMA** — strict, technical only.
+**Subs to check (read the current rules and promo threads first):**
+- Founders and launches: **r/SideProject**, **r/SaaS**, **r/startups**, **r/Entrepreneur**, **r/IndieHackers**, **r/alphaandbetausers**.
+- No-code: **r/nocode**.
+- Technical posts only: **r/webdev**, **r/artificial**, **r/LocalLLaMA**.
 
 **What wins:** real numbers (MRR, signups, churn), screenshots, "what I tried / what happened / what I'd do differently" structure, mini case studies with a clear lesson. **What fails:** hype, vague claims, "check out my new tool" posts, asking for upvotes.
 
 ### LinkedIn (B2B primary channel)
 
-80% of B2B social leads come from LinkedIn. Cadence: **3–5 posts/week** — fewer loses momentum, more causes fatigue.
+Cadence: **2–5 posts/week**. Buffer calls this the sweet spot after a study of over 2 million posts. Accounts that posted more often got more reach still, so the limit is your time and quality ([Buffer, 2025-08-28](https://buffer.com/resources/how-often-to-post-on-linkedin/)).
 
-Content types ranked by 2026 engagement:
-1. Personal stories with business lessons (1.5–2× avg engagement)
-2. Original data / research (1.3–1.5×)
-3. Contrarian industry takes (1.2–1.5×)
-4. Document carousels with 8–12 slides (1.3–1.8×)
+Content types to test against your own numbers:
+- Personal stories with business lessons
+- Original data or research
+- Contrarian industry takes
+- Document carousels
 
 ### Twitter/X (indie hacker + dev channel)
 
-Build-in-public threads on architecture, revenue, decisions. Technical deep-dives get indexed by Google + Claude + Perplexity → indirect GEO.
+Build-in-public threads on architecture, revenue, decisions. Link technical deep-dives back to the full post on your site.
 
 ### Indie Hackers
 
@@ -313,7 +313,7 @@ Build-in-public threads on architecture, revenue, decisions. Technical deep-dive
 
 ### Dev.to + Hashnode
 
-Every substantial technical post = dofollow backlink + dev audience reach. Cross-post with canonical URL back to main blog.
+Substantial technical posts reach a dev audience. Links may be marked `nofollow`, so check the published link and do not count on link equity. Cross-post with canonical URL back to main blog.
 
 ---
 
@@ -321,37 +321,37 @@ Every substantial technical post = dofollow backlink + dev audience reach. Cross
 
 Track weekly. If a number isn't moving, investigate — don't just submit more directories.
 
-| Metric | Day 0 | Day 30 target | Day 90 target |
+| Metric | Day 0 | Day 30 | Day 90 |
 |---|---|---|---|
-| Domain Rating (DR) | 0 | 20 | 30+ |
-| Referring domains | 0 | 30 | 80+ |
-| Indexed pages | — | 50 | 200+ |
-| Organic clicks/day | 0 | 30 | 200+ |
-| Directory listings live | 0 | 50 | 70+ |
-| G2 reviews | 0 | 10 | 25 |
-| Capterra reviews | 0 | 5 | 15 |
-| AI citations (manual check) | 0 | 3 | 15+ |
-| Signups from directory referrals | 0 | 50 | 300 |
-| Signups from alt/use-case pages | 0 | 20 | 300 |
+| Domain Rating (DR) | measure | compare | compare |
+| Referring domains | measure | compare | compare |
+| Indexed pages | measure | compare | compare |
+| Organic clicks/day | measure | compare | compare |
+| Directory listings live | measure | compare | compare |
+| G2 reviews | measure | 10 (Grid Report minimum) | 20 (Users Love Us minimum) |
+| Capterra reviews | measure | compare | compare |
+| AI citations (manual check) | measure | compare | compare |
+| Signups from directory referrals | measure | compare | compare |
+| Signups from alt/use-case pages | measure | compare | compare |
 
-One self-reported 2026 case for calibration: an MCP server plus a micro SaaS, submitted to ~35 directories (MCP registries, GitHub lists, indie launch sites), went from DR 4 to 26 in about 40 days, and from 8 to 33 referring domains in about 3 weeks. That's a single anecdote, but it suggests the Day 30 targets are reachable for a focused campaign.
+Set the other targets from this business's own baseline and goals file. No sourced benchmark for them is known here.
 
 ---
 
 ## What NOT to Do
 
-1. **Don't pay for directory submission services** ($60–$200 packages). The whole point is these are free. It's an afternoon of copy-paste.
-2. **Don't submit to spam directories** (DR under 10, no traffic, no editorial quality). They dilute your backlink profile and Google's spam detection can penalize you. High DR with zero organic traffic is the same warning sign: it usually means a badge-swap ring.
+1. **Don't pay for directory submission services**. The whole point is these are free. It's an afternoon of copy-paste.
+2. **Don't submit to spam directories** (DR under 10, no traffic, no editorial quality). Low-quality directory links are on Google's list of link spam ([Google spam policies](https://developers.google.com/search/docs/essentials/spam-policies)). High DR with zero organic traffic is the same warning sign: it usually means a badge-swap ring.
 3. **Don't submit with the wrong positioning.** Re-read the positioning table per tier. Generic descriptions waste the listing.
 4. **Don't treat directories as your entire GTM.** They're the foundation. Content + community + reviews are what actually convert.
 5. **Don't skip reviews on G2/Capterra.** Zero-review listings are dead. Run the 10-in-30 protocol or don't submit.
-6. **Don't ask for upvotes on Product Hunt.** The 2026 algorithm penalizes it. Ask for **feedback**.
+6. **Don't ask for upvotes on Product Hunt.** It breaks Product Hunt's rules. Ask for **feedback**.
 7. **Don't amend old directory listings every week.** Submit once, check quarterly.
 8. **Don't submit before the destination page exists.** Link equity needs a destination.
 9. **Don't duplicate descriptions across directories.** Identical copy adds no new signal across sources.
-10. **Don't lie on comparison pages.** AI engines cross-reference and de-rank lies.
+10. **Don't lie on comparison pages.** False claims mislead buyers and create legal risk.
 11. **Don't over-index on launch-day spike.** The flywheel is templates + alternatives + reviews + ongoing content — not one day of PH.
-12. **Don't forget Crunchbase, LinkedIn company page, and Wikidata.** These feed AI training corpora and matter for GEO.
+12. **Don't forget Crunchbase, LinkedIn company page, and Wikidata.** They keep the company's public facts consistent.
 
 ---
 
@@ -360,11 +360,11 @@ One self-reported 2026 case for calibration: an MCP server plus a micro SaaS, su
 1. **What are you launching?** (Category changes tier mix — AI vs traditional SaaS vs no-code vs dev tool.)
 2. **When is launch day?** (Phase 0 assets need 7 days of prep.)
 3. **Do you have destination pages built?** (Alternatives, use cases, templates — if not, build first.)
-4. **Product Hunt hunter lined up?** (Optional but adds ~15% day-one lift. 3-week warm-up required regardless.)
-5. **How many beta users can you ask for reviews?** (Need 20 to hit 10.)
+4. **Product Hunt hunter lined up?** (Not needed: hunt your own product. Plan a 3-week warm-up.)
+5. **How many beta users can you ask for reviews?** (Ask at least 20 and aim for 10 reviews.)
 6. **Do you have an MCP server, plugin, agent skill, public API, or `/llms.txt`?** (If yes, Tier 4 registries and listings are a real moat.)
 7. **Existing integrations?** (If yes, Tier 7 marketplaces are the highest-DR backlinks available.)
-8. **Email list size?** (Needed for PH launch day warm traffic — 100+ is the minimum.)
+8. **Email list size?** (Needed for PH launch day warm traffic.)
 9. **Current DR and referring domain count?** (Baseline for measuring the compounding effect.)
 
 ---

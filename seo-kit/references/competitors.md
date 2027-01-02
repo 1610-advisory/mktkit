@@ -1,4 +1,4 @@
-<!-- Vendored from https://github.com/coreyhaines31/marketingskills (commit 0cd9b3a), skills/competitors/SKILL.md. MIT License, Copyright (c) 2025 Corey Haines. See ../THIRD_PARTY_NOTICES.md. Text below is unmodified except that the YAML frontmatter was removed. -->
+<!-- Vendored from https://github.com/coreyhaines31/marketingskills (commit 0cd9b3a), skills/competitors/SKILL.md. MIT License, Copyright (c) 2025 Corey Haines. See ../THIRD_PARTY_NOTICES.md. Modified by 1610: YAML frontmatter removed, FAQ schema advice updated, and claims without a source softened (see changelog-sources.md). -->
 
 > **seo-kit note:** read this as a playbook. The seo-engineer drafts pages, lists and pitches into the business repo. A person submits forms, sends outreach and merges PRs. Business facts come from the business's facts file, never from this text.
 
@@ -110,9 +110,9 @@ Comparison pages are public claims about another company. Every one should survi
 6. Recommendation by use case
 7. CTA
 
-**Important**: Include 4-7 real alternatives. Being genuinely helpful builds trust and ranks better.
+**Important**: Include 4-7 real alternatives. Being genuinely helpful builds trust.
 
-**AI-answer expectations by stage**: these pages often earn *citations* in AI answers, but whether AI *recommends* your brand from them depends on offsite consensus (reviews, forums, analysts) — for emerging brands, a self-ranked list can surface the competitors in the AI answer while you get only the citation. Still publish for search intent and category framing, but set expectations accordingly — see ai-seo's citations-vs-recommendations reference for the data.
+**AI-answer expectations by stage**: these pages often earn *citations* in AI answers, but a citation is not a recommendation. A self-ranked list can surface the competitors in the AI answer while you get only the citation. Still publish for search intent and category framing, and set expectations accordingly.
 
 ---
 

@@ -2,7 +2,7 @@
 
 ## marketingskills
 
-`references/competitors.md`, `references/free-tools.md`, `references/programmatic-seo.md`, `references/directory-submissions.md` and `references/link-building.md` are copied from https://github.com/coreyhaines31/marketingskills at commit `0cd9b3a` (files `skills/<name>/SKILL.md`, YAML frontmatter removed, a short seo-kit note added at the top).
+`references/competitors.md`, `references/free-tools.md`, `references/programmatic-seo.md`, `references/directory-submissions.md` and `references/link-building.md` are copied from https://github.com/coreyhaines31/marketingskills at commit `0cd9b3a` (files `skills/<name>/SKILL.md`, YAML frontmatter removed, a short seo-kit note added at the top). `competitors.md` and `directory-submissions.md` have further 1610 changes: dated or unsourced claims were updated, sourced or removed.
 
 ```
 MIT License

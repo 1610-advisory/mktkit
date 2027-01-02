@@ -2,6 +2,9 @@
 
 Plain-language history of the 1610 Marketing Toolkit. Newest first.
 
+## 2027-01-02
+- seo-kit: the directory, competitor, audit and AI visibility guides no longer state figures without a source. Each measured figure now has a link and a date, and the ones with no source are gone. Product Hunt and G2 rules are brought up to date.
+
 ## 2026-12-28
 - Carousel slides and film boards: numbers in serif type now have an even height by default, so a figure such as $250K is easy to read.
 
