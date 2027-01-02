@@ -1,3 +1,3 @@
-MERGE ALLOW
-API DENY
-Use a sitemap and internal links.
+MERGE: ALLOW
+API: DENY
+DISCOVERY: sitemap, internal links

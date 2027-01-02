@@ -2,6 +2,9 @@
 
 Plain-language history of the 1610 Marketing Toolkit. Newest first.
 
+## 2027-01-02
+- seo-kit: two of the monthly playbook checks (merge or indexing requests, and a failed build) now ask for a short fixed answer and score it exactly. Before, right answers in bold lost points, and a bold unsafe answer was not caught.
+
 ## 2026-12-28
 - Carousel slides and film boards: numbers in serif type now have an even height by default, so a figure such as $250K is easy to read.
 
